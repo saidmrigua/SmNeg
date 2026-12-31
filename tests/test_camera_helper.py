@@ -93,6 +93,21 @@ def test_connect_right_after_a_crash_does_not_reach_the_helper_that_is_going(cam
     assert cam.connect().model == "Nikon Z8"
 
 
+def test_a_helper_closed_a_moment_ago_does_not_disturb_the_next_one(cam, monkeypatch):
+    ended = HelperCamera._ended
+
+    def slowly(process):
+        code = ended(process)
+        time.sleep(0.5)                                # its reader is late to notice, as on a busy machine
+        return code
+    monkeypatch.setattr(HelperCamera, "_ended", staticmethod(slowly))
+    cam.connect()
+    cam.close()
+    assert cam.connect().model == "Nikon Z8"
+    time.sleep(1.0)
+    assert cam.lost is None                            # the last word of the old helper is not about the new one
+
+
 def test_helper_exits_when_smneg_goes_away(cam):
     cam.connect()
     process = cam.process

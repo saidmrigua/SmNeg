@@ -65,6 +65,7 @@ class HelperCamera:
         self._replies: dict[int, tuple[threading.Event, list]] = {}
         self._next_id = 0
         self._lock = threading.Lock()
+        self._reader: threading.Thread | None = None     # reads the helper's answers, and says when it ended
         self._stderr = deque(maxlen=STDERR_LINES)
         self._failing: dict[tuple, str] = {}       # quiet commands failing now: logged once, and when they work again
         self._logged_values: dict[str, str] = {}   # each setting's value as the camera log last wrote it
@@ -77,6 +78,7 @@ class HelperCamera:
     def _start(self):
         if self.process is not None and self.process.poll() is None:
             return
+        self._settle()
         command = list(self.command)
         override = os.environ.get("SMNEG_CAMERA_HELPER")
         if override:
@@ -93,7 +95,8 @@ class HelperCamera:
         self.lost = None
         self._failing.clear()
         self._logged_values.clear()
-        threading.Thread(target=self._read_stdout, args=(self.process,), daemon=True).start()
+        self._reader = threading.Thread(target=self._read_stdout, args=(self.process,), daemon=True)
+        self._reader.start()
         threading.Thread(target=self._read_stderr, args=(self.process,), daemon=True).start()
 
     def _read_stdout(self, process):
@@ -123,6 +126,11 @@ class HelperCamera:
         for event, slot in waiting:
             slot.extend([None, b""])
             event.set()
+
+    def _settle(self):
+        """Wait for the last word of the helper that has just ended: it must not reach the next one's callers."""
+        if self._reader is not None and self._reader is not threading.current_thread():
+            self._reader.join(timeout=2)
 
     @staticmethod
     def _ended(process) -> int | None:
@@ -212,6 +220,7 @@ class HelperCamera:
             process.wait(timeout=0.5 if kill else 3)
         except subprocess.TimeoutExpired:
             process.kill()
+        self._settle()
 
     # ------------------------------------------------------------------ same interface as tether.GPhoto
     def detect(self) -> list[Camera]:
