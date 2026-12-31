@@ -1667,7 +1667,7 @@ def test_the_status_line_goes_to_the_camera_log_and_opens_it(gui, tmp_path, monk
     monkeypatch.setattr(tether_panel.QDesktopServices, "openUrl",
                         lambda url: (opened.append(url.toLocalFile()), True)[1])
     QTest.mouseClick(cw.lbl_status, Qt.MouseButton.LeftButton)
-    assert opened == [str(camera_log_file)]
+    assert [type(camera_log_file)(path) for path in opened] == [camera_log_file]     # Qt writes / on Windows too
     # a refusal is shown in the warning colour, so it is seen; the next ordinary line is quiet again
     from smneg.tether import TetherError
     cw._pressed(None, TetherError("The camera is not ready (check focus, card and mode dial)"))
