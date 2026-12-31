@@ -113,8 +113,9 @@ class HelperCamera:
                     waiting[0].set()
             else:
                 self._dispatch(message.get("event"), message.get("data") or {})
-        # the helper ended: every caller still waiting gets an error
-        code = process.poll()
+        # the helper ended: every caller still waiting gets an error, once the process is gone, so that a connect
+        # made right after it starts a fresh helper instead of writing to this one
+        code = self._ended(process)
         self.lost = "The camera library stopped" + (f" (exit {code})" if code not in (None, 0) else "")
         camera_log(f"helper ended (pid {process.pid}, exit {code})")
         with self._lock:
@@ -122,6 +123,16 @@ class HelperCamera:
         for event, slot in waiting:
             slot.extend([None, b""])
             event.set()
+
+    @staticmethod
+    def _ended(process) -> int | None:
+        """The exit code of a helper that has closed its output (it is stopped if it does not go by itself)."""
+        for patience in (3, 2):
+            try:
+                return process.wait(timeout=patience)
+            except subprocess.TimeoutExpired:
+                process.kill()
+        return None
 
     def _read_stderr(self, process):
         for line in iter(process.stderr.readline, b""):

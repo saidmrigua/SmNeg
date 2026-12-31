@@ -3,6 +3,7 @@
 """The real helper loop (camera_helper.serve) around a simulated camera, for the tests. Run as a script."""
 import os
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -29,6 +30,10 @@ class FakeSession:
     def connect(self, port=None, model=None):
         if model == "CRASH":
             os._exit(11)                     # a native crash inside the camera library
+        if model == "SLOW CRASH":
+            os.closerange(3, 64)             # the answers' channel is closed, but the process takes a moment to be gone
+            time.sleep(0.7)
+            os._exit(11)
         self.camera = object()
         return {"model": "Nikon Z8", "port": port or "usb:020,007"}
 

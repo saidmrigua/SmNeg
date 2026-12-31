@@ -2,6 +2,7 @@
 # Copyright 2026 Said Mrigua
 """Projects and camera in the real window, with private settings and synthetic 16-bit scans."""
 import os
+import sys
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np
@@ -167,6 +168,7 @@ if "--capture-tethered" in args:
 '''
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in gphoto2 is a script, which Windows does not start")
 def test_command_line_watch_brings_cable_release_shots_into_the_project(gui, tmp_path, monkeypatch):
     import sys
     import time
@@ -1657,7 +1659,7 @@ def test_the_status_line_goes_to_the_camera_log_and_opens_it(gui, tmp_path, monk
     cw.lbl_status.setText("No picture: The camera is not ready (check focus, card and mode dial)")
     cw.lbl_status.setText("Shooting…")
     cw.lbl_status.setText("Shooting…")                                   # the same line again: once
-    log = camera_log_file.read_text()
+    log = camera_log_file.read_text(encoding="utf-8")
     assert "shown: No picture: The camera is not ready (check focus, card and mode dial)" in log
     assert log.count("shown: Shooting…") == 1
     assert "connect -> ok in " in log and "shown: Connected on " in log  # the commands and what the user was told

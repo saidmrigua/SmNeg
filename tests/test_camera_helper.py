@@ -86,6 +86,13 @@ def test_a_crash_in_the_library_does_not_take_smneg_down(cam):
     assert cam.connect().model == "Nikon Z8"       # the next call starts a fresh helper
 
 
+def test_connect_right_after_a_crash_does_not_reach_the_helper_that_is_going(cam):
+    from smneg.tether import Camera
+    with pytest.raises(TetherError, match=r"camera library stopped \(exit 11\)"):
+        cam.connect(Camera(model="SLOW CRASH", port="usb:1"))
+    assert cam.connect().model == "Nikon Z8"
+
+
 def test_helper_exits_when_smneg_goes_away(cam):
     cam.connect()
     process = cam.process

@@ -179,12 +179,15 @@ def settle():
         QApplication.processEvents()
 
 
-def test_the_lut_name_shows_whole_when_there_is_room_and_is_cut_only_when_too_long(gui, tmp_path):
+def test_the_lut_name_shows_whole_when_there_is_room_and_is_cut_only_when_too_long(gui, tmp_path, monkeypatch):
     from smneg import cineon
     assert gui.btn_lut.text() == "LUT: None"
     short, long_name = "DCI-P3 Kodak 2383 D65", "A look " + "with a very long name " * 6 + "made at home"
     for name in (short, long_name):
         cineon.write_cube(cineon.identity_cube(5), tmp_path / f"{name}.cube")
+    # room for the short name in this machine's font (a Windows without fonts draws every letter as a wide box)
+    asked = gui.btn_lut.fontMetrics().horizontalAdvance(f"LUT: {short}") + gui.btn_lut.fit_margin + 2
+    monkeypatch.setattr(toolbar.FittedButton, "widest", max(toolbar.FittedButton.widest, asked))
     gui.resize(2400, 1000)
 
     assert gui.set_lut(str(tmp_path / f"{short}.cube"))

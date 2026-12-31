@@ -16,7 +16,7 @@ FAKE = Path(__file__).with_name("fake_camera_helper.py")
 
 def lines(path):
     """The log's lines without their date and time."""
-    return [line.split("  ", 1)[1] for line in path.read_text().splitlines()] if path.exists() else []
+    return [line.split("  ", 1)[1] for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
 
 
 def wait_for(condition, seconds=5):
@@ -31,7 +31,7 @@ def test_lines_are_dated_and_a_repeated_line_is_written_once(camera_log_file):
     for _ in range(4):
         camera_log.camera_log("event settings_changed")
     camera_log.camera_log("two\nlines   of the library")          # always one line each
-    text = camera_log_file.read_text().splitlines()
+    text = camera_log_file.read_text(encoding="utf-8").splitlines()
     assert len(text) == 4 and all(line[:4].isdigit() and line[19] == "." for line in text)   # 2026-11-20 15:04:05.123
     assert lines(camera_log_file) == ["shoot -> FAILED after 8.02 s: The camera is not ready",
                                       "event settings_changed", "(the line above came 3 more times)",
