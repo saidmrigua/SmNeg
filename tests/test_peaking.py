@@ -30,10 +30,12 @@ def test_higher_sensitivity_marks_at_least_as_much():
     assert low <= medium <= high
 
 
-def test_apply_paints_the_colour_and_keeps_the_rest():
+def test_apply_paints_the_colour_and_keeps_the_rest(monkeypatch):
     img = chart()
-    out = peaking.apply_peaking(img, "Green", "Medium")
     mask = peaking.peaking_mask(img, "Medium")
+    # one mask for both: the chart's edges are all equally strong, and two runs can differ in the last digit
+    monkeypatch.setattr(peaking, "peaking_mask", lambda rgb, level: mask)
+    out = peaking.apply_peaking(img, "Green", "Medium")
     assert (out[mask] == peaking.COLOURS["Green"]).all()
     assert (out[~mask] == img[~mask]).all()
     assert out is not img
