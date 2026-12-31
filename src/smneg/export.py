@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QPushButton, QSpinBox, QVBoxLayout, QWidget,
 )
 
+from . import colour
 from .settings import app_settings
 try:
     import tifffile
@@ -122,7 +123,12 @@ def build_xmp(metadata: dict) -> bytes:
     return packet.encode("utf-8")
 
 
-def save_tiff16(path, pixels, metadata=None, max_edge=0):
+def space_icc(space: str) -> bytes:
+    """The ICC profile written into an export so every application reads its colours the same way."""
+    return SRGB_ICC if space == "sRGB" else colour.icc_profile(space)
+
+
+def save_tiff16(path, pixels, metadata=None, max_edge=0, space="sRGB"):
     height, width = pixels.shape[:2]
     if max_edge and max(width, height) > max_edge:
         scale = max_edge / max(width, height)
@@ -150,7 +156,7 @@ def save_tiff16(path, pixels, metadata=None, max_edge=0):
             tifffile.imwrite(
                 str(path), pixels, photometric="rgb", compression="deflate",
                 compressionargs={"level": 1}, metadata=None, description=description,
-                software="SMneg", datetime=stamp, extratags=extratags, iccprofile=SRGB_ICC,
+                software="SMneg", datetime=stamp, extratags=extratags, iccprofile=space_icc(space),
             )
         except Exception as error:
             path.unlink(missing_ok=True)
@@ -171,14 +177,16 @@ def save_tiff16(path, pixels, metadata=None, max_edge=0):
     return width, height
 
 
-def save_image(path, pixels, metadata=None, *, quality=100, max_edge=0, file_format="jpeg"):
+def save_image(path, pixels, metadata=None, *, quality=100, max_edge=0, file_format="jpeg", space="sRGB"):
+    """``pixels`` are encoded in ``space`` (sRGB, Display P3 or Rec. 2020): its ICC profile goes into the file."""
     if file_format == "tiff":
-        return save_tiff16(path, pixels, metadata, max_edge)
+        return save_tiff16(path, pixels, metadata, max_edge, space)
     image = Image.fromarray(pixels)
     if max_edge:
         image.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
     exif = Image.Exif()
-    exif.get_ifd(0x8769)[0xA001] = 1          # EXIF ColorSpace = sRGB, for readers that ignore ICC profiles
+    # EXIF ColorSpace for readers that ignore ICC profiles: sRGB, or "uncalibrated" (read the profile)
+    exif.get_ifd(0x8769)[0xA001] = 1 if space == "sRGB" else 0xFFFF
     if metadata is not None:
         metadata = {**metadata, "width": image.width, "height": image.height}
         for tag, key in ((270, "shoot_title"), (315, "photographer"), (33432, "copyright")):
@@ -188,7 +196,7 @@ def save_image(path, pixels, metadata=None, *, quality=100, max_edge=0, file_for
         exif[37510] = b"UNICODE\x00" + fields.encode("utf-16-be")
     try:
         image.save(path, format="JPEG", quality=quality, subsampling=0 if quality >= 95 else 2, exif=exif,
-                   icc_profile=SRGB_ICC)
+                   icc_profile=space_icc(space))
     except (OSError, ValueError):
         path.unlink(missing_ok=True)
         raise
@@ -382,6 +390,12 @@ class ExportDialog(QDialog):
         for label, values in self.PRESETS:
             self.preset.addItem(label, values)
         self.preset_info = QLabel()
+        self.color_space = QComboBox()
+        self.color_space.addItems(list(colour.SPACES))
+        self.color_space.setToolTip("Colour space of the exported files, written into them as an ICC profile.\n"
+                                    "sRGB: for the web and every application. Display P3 and Rec. 2020: wider,\n"
+                                    "for colour-managed editing and printing; they keep the colours of the Print\n"
+                                    "profile (RA-4 paper) that sRGB cannot hold.")
         self.file_format = QComboBox()
         self.file_format.addItem("JPEG 8-bit", "jpeg")
         self.file_format.addItem("TIFF 16-bit", "tiff")
@@ -429,7 +443,7 @@ class ExportDialog(QDialog):
         chips.addWidget(reset, len(VARIABLE_CHIPS) // 4, len(VARIABLE_CHIPS) % 4)
 
         files_group = self.group("Files", (
-            ("Profile", self.preset), ("", self.preset_info), ("", self.custom_box),
+            ("Profile", self.preset), ("", self.preset_info), ("", self.custom_box), ("Colour space", self.color_space),
             ("Name", self.template), ("{seqn} start", self.sequence_text),
         ))
         files_group.form.addRow("Variables", variables)
@@ -541,6 +555,7 @@ class ExportDialog(QDialog):
             self.max_edge.setValue(settings.value("export/max_edge", 0, type=int))
         self.embed.setChecked(settings.value("export/embed", True, type=bool))
         self.sidecar.setChecked(settings.value("export/sidecar", True, type=bool))
+        self.color_space.setCurrentIndex(max(0, self.color_space.findText(settings.value("export/color_space", "sRGB", type=str))))
 
     INFO_FIELDS = ("shoot_title", "first_name", "last_name", "film", "location", "city", "notes", "photographer", "copyright")
 
@@ -565,6 +580,7 @@ class ExportDialog(QDialog):
         settings.setValue("export/max_edge", self.max_edge.value())
         settings.setValue("export/embed", self.embed.isChecked())
         settings.setValue("export/sidecar", self.sidecar.isChecked())
+        settings.setValue("export/color_space", self.color_space.currentText())
 
     def accept(self):
         self.save_settings()

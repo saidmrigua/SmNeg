@@ -28,8 +28,10 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .engine import OfficialFilmEngine, decode_negative
-from .flat_field import RAW_EXTENSIONS, apply_flat_field
+from . import cineon, colour, tone_curve
+from . import paper as paper_module
+from .engine import OfficialFilmEngine, decode_negative, raw_flip
+from .flat_field import RAW_EXTENSIONS, apply_flat_field, orient_gain
 
 POINT = 0.025                      # log10 exposure per printer point (1/12 stop)
 FILM_GAMMA = 0.60                  # typical C-41 green gamma in camera RGB
@@ -49,6 +51,8 @@ PROFILES = {
     "Natural": (1.00, 0.80, 0.0),
     "Flat": (0.85, 0.70, 0.004),
     "S Curve": (1.25, 0.75, 0.0),
+    paper_module.NAME: (1.00, 0.80, 0.0),     # "Print": through a printing paper's curve (paper.py), not these numbers
+    cineon.NAME: (1.00, 0.80, 0.0),           # "Cineon": film-scanner log values through a 3D LUT (cineon.py)
 }
 
 
@@ -71,6 +75,8 @@ class RollModel:
     frames: int = 0
     luma_ends: np.ndarray | None = None    # (2,) roll's shadow / highlight ends of brightness (all frames pooled)
     colour_ends: np.ndarray | None = None  # (2, 3) each channel against brightness: slope and offset (median of the frames)
+    reference_off: float = 0.0             # > 0: the film base reference was not used, the frames' own rebates show
+    #                                        another film base (this far in colour, log10)
 
 
 @dataclass
@@ -192,7 +198,7 @@ def load_linear(path: str, full_resolution: bool = False, flat_field: np.ndarray
                 index = np.rint(np.clip(values[..., c], 0.0, 1.0) * TRANSFER_STEPS).astype(np.int32)
                 values[..., c] = table[index]
         if flat_field is not None:
-            values = apply_flat_field(values, flat_field)
+            values = apply_flat_field(values, orient_gain(flat_field, raw_flip(path)))
         return np.ascontiguousarray(values, dtype=np.float32)
     except Exception as error:  # same contract as load_negative_base: report, do not crash the UI
         OfficialFilmEngine.errors[path] = f"{type(error).__name__}: {error}"
@@ -291,6 +297,84 @@ def measure_film_base(scans: list[np.ndarray]) -> tuple[np.ndarray, float, float
     return base, float(max(spreads)), orange
 
 
+CLEAR_FILM_SPREAD = 0.08       # spread (log10) inside a scan of clear film above this: a picture or the holder is in it
+
+
+SAME_BASE_BRIGHTNESS = 0.2     # a film base read through another flat field stays within this (log10) of itself
+
+
+def clear_film_base(scans: list[np.ndarray], like: np.ndarray | None = None) -> np.ndarray | None:
+    """The film base of scans that should show clear film, measured with nobody to ask (again, through another
+    flat field): their centre when it is even, as clear film is; otherwise the clear film found beside the
+    picture on each of them (the rebate). ``like`` is the base as it was measured before: what is found must be
+    that film (its colour, about its brightness). None when no such film is there: the centre of a picture is not
+    a film base, and taking it for one colours the whole roll. ValueError as ``measure_film_base``."""
+    def that_film(candidate) -> bool:
+        if like is None:
+            return True
+        difference = np.log10(np.asarray(candidate, np.float64)) - np.log10(np.asarray(like, np.float64))
+        return bool(np.ptp(difference) <= SAME_FILM_TOLERANCE and abs(difference.mean()) <= SAME_BASE_BRIGHTNESS)
+
+    base, spread, _orange = measure_film_base(scans)
+    if spread <= CLEAR_FILM_SPREAD and that_film(base):
+        return base
+    found = [estimate_base(np.asarray(values, np.float32)) for values in scans]
+    rebates = [own for own, source in found if source == "rebate"]
+    if len(rebates) != len(scans):
+        return None
+    base = np.median(np.array(rebates), axis=0).astype(np.float32)
+    return base if that_film(base) else None
+
+
+BASE_SPOT_RADIUS = 0.012       # half-width of the box measured around a clicked point, share of the frame width
+
+
+def measure_base_spot(values: np.ndarray, x: float, y: float,
+                      radius: float = BASE_SPOT_RADIUS) -> tuple[np.ndarray, float, float]:
+    """Film base around one point of a scan (0..1): a small square box (``radius`` of the width each side).
+    See ``measure_base_region``."""
+    h, w = np.asarray(values).shape[:2]
+    rx, ry = radius, radius * w / max(h, 1)
+    return measure_base_region(values, (x - rx, y - ry, x + rx, y + ry))
+
+
+def measure_base_region(values: np.ndarray, rect) -> tuple[np.ndarray, float, float]:
+    """Film base in a region of a scan: the clear film between two frames, or the leader, picked in the Camera
+    window's live view (a click, or a box of any size dragged over it). ``rect`` is (x0, y0, x1, y1), 0..1.
+
+    The clearest film in the region: clipped pixels (sprocket holes, bare light) are left out, and on colour film
+    the pixels without the orange mask too; the picture and the holder are denser, so the clearest pixels are the
+    base. Returns (base, share, orange): share is the part of the region that is this clear film (small: the
+    region is mostly not clear film), orange is log B - log R (below ORANGE_MASK on colour film)."""
+    v = np.asarray(values, np.float32)
+    h, w = v.shape[:2]
+    x0, x1 = sorted(min(max(float(c), 0.0), 1.0) for c in (rect[0], rect[2]))
+    y0, y1 = sorted(min(max(float(c), 0.0), 1.0) for c in (rect[1], rect[3]))
+    left, right = int(round(x0 * (w - 1))), int(round(x1 * (w - 1)))
+    top, bottom = int(round(y0 * (h - 1))), int(round(y1 * (h - 1)))
+    if right - left < 6:                             # a few pixels at least, around the middle of the region
+        middle = (left + right) // 2
+        left, right = max(middle - 3, 0), min(middle + 3, w - 1)
+    if bottom - top < 6:
+        middle = (top + bottom) // 2
+        top, bottom = max(middle - 3, 0), min(middle + 3, h - 1)
+    box = v[top:bottom + 1, left:right + 1].reshape(-1, 3)
+    total = len(box)
+    box = box[(box.max(-1) < SATURATED) & (box.min(-1) > 1e-5)]
+    if len(box) < max(20, total // 10):
+        raise ValueError("This place is clipped (bare light or a sprocket hole?): pick the clear film, "
+                         "or lower the exposure.")
+    logs = np.log10(box)
+    masked = logs[(logs[:, 2] - logs[:, 0]) < ORANGE_MASK]
+    if len(masked) >= max(20, len(logs) // 5):        # colour film: keep the film, not bare light
+        logs = masked
+    luma = logs.mean(-1)
+    clear = logs[luma > np.percentile(luma, 90) - 0.05]
+    base = (10 ** np.median(clear, axis=0)).astype(np.float32)
+    share = len(clear) / max(total, 1)
+    return base, float(share), float(np.log10(base[2]) - np.log10(base[0]))
+
+
 # ----------------------------------------------------------------------------- statistics
 def is_monochrome(values: np.ndarray) -> bool:
     """B&W negative: no orange mask, so blue/red log ratio hardly varies over the frame."""
@@ -324,14 +408,37 @@ def film_mask(values: np.ndarray, base: np.ndarray, mono: bool = False) -> np.nd
 ORANGE_MASK = -0.15        # log B - log R of the base below this: colour negative (orange mask)
 
 
-def frame_stats(values: np.ndarray, light: np.ndarray | None = None) -> FrameStats:
-    base, source = estimate_base(values, light)
+MIN_AREA = 0.02                   # an analysis area is at least this part of the scan, each way
+
+
+def area_window(area, height: int, width: int) -> tuple[slice, slice]:
+    """Rows and columns of a scan that statistics are read from: the analysis ``area`` (x0, y0, x1, y1, parts
+    of the scan, corners in any order), or the centre of the scan when there is none."""
+    if area is None:
+        lo, hi = METER_WINDOW
+        return slice(int(height * lo), max(int(height * hi), 1)), slice(int(width * lo), max(int(width * hi), 1))
+    x0, y0, x1, y1 = (min(max(float(v), 0.0), 1.0) for v in area)
+    x0, x1, y0, y1 = min(x0, x1), max(x0, x1), min(y0, y1), max(y0, y1)
+    if x1 - x0 < MIN_AREA:
+        x0, x1 = max(0.0, (x0 + x1 - MIN_AREA) / 2), min(1.0, (x0 + x1 + MIN_AREA) / 2)
+    if y1 - y0 < MIN_AREA:
+        y0, y1 = max(0.0, (y0 + y1 - MIN_AREA) / 2), min(1.0, (y0 + y1 + MIN_AREA) / 2)
+    rows = slice(int(height * y0), max(int(np.ceil(height * y1)), int(height * y0) + 1))
+    return rows, slice(int(width * x0), max(int(np.ceil(width * x1)), int(width * x0) + 1))
+
+
+def frame_stats(values: np.ndarray, light: np.ndarray | None = None, base: np.ndarray | None = None,
+                area=None) -> FrameStats:
+    """``base``: the film base when it is known (the roll's, for a live-view frame) instead of this frame's own
+    estimate; the film area is then told from it. ``area``: the analysis area (see area_window); the film base is still found on the whole scan."""
+    if base is None:
+        base, source = estimate_base(values, light)
+    else:
+        base, source = np.asarray(base, np.float32), "picked"
     # a frame with little colour (a sky, fog) is not B&W when its film base carries the orange mask
     mono = is_monochrome(values) and float(np.log10(base[2]) - np.log10(base[0])) > ORANGE_MASK
     h, w = values.shape[:2]
-    lo, hi = METER_WINDOW
-    inner = np.asarray(values[int(h * lo):max(int(h * hi), 1), int(w * lo):max(int(w * hi), 1)],
-                       dtype=np.float32).reshape(-1, 3)
+    inner = np.asarray(values[area_window(area, h, w)], dtype=np.float32).reshape(-1, 3)
     dabs = -np.log10(np.clip(inner, 1e-5, None))
     film = film_mask(inner, base, mono)
     if film.sum() < 100:
@@ -391,8 +498,18 @@ def roll_model(stats: list[FrameStats], film=None, reference: np.ndarray | None 
     stats = colour or stats
     picked = [s.base for s in stats if s.source == "picked"]
     rebates = [s.base for s in stats if s.source == "rebate"]
+    reference_off = 0.0
     if reference is not None:   # scans of the clear film: the most direct measurement
         base = np.asarray(reference, np.float64)
+        # ... unless the frames say otherwise: when their own rebates agree with each other on another base,
+        # that is the film in the holder (the reference was measured on a picture, or belongs to another roll).
+        # Kept, it would leave every frame without the roll's colour.
+        if len(rebates) >= MIN_ROLL_COLOUR:
+            shown = np.median(rebates, axis=0)
+            agreeing = sum(same_film(own, shown) for own in rebates)
+            if agreeing >= REBATES_AGREE * len(rebates) and not same_film(shown, base):
+                reference_off = float(np.ptp(np.log10(shown) - np.log10(base)))
+                base = shown
     elif picked:    # a base clicked by the user wins over automatic detection
         base = np.median(picked, axis=0)
     elif rebates:
@@ -414,7 +531,7 @@ def roll_model(stats: list[FrameStats], film=None, reference: np.ndarray | None 
             meters.append(_percentile_from_hist(s.hist[1], 50) - dbase[1])   # exact (no bin shift)
     slopes = dye_slopes(pooled)
     model = RollModel(base=np.asarray(base, np.float32), slopes=slopes, meter=float(np.median(meters)),
-                      frames=len(stats))
+                      frames=len(stats), reference_off=reference_off)
     lumas, colours = [], []
     for s in stats:      # the roll's print range (Auto print with the Balanced or Roll meter)
         if s.samples is None or len(s.samples) < 100 or s.mono:
@@ -506,6 +623,9 @@ def frame_params(stats: FrameStats, roll: RollModel, film=None, auto_print: bool
             if roll.frames >= MIN_ROLL_COLOUR and same_film(params.base, roll.base):
                 colour = roll.colour_ends
         params.bounds = np.array([colour[0] * luma[0] + colour[1], colour[0] * luma[1] + colour[1]])
+        # nothing on the film is clearer than its base: the base prints black in every channel. A shadow end
+        # below it (the roll's, on a frame whose own shadows are denser) left the rebate a dark colour.
+        params.bounds[0] = np.maximum(params.bounds[0], 0.0)
         params.print_paper = True
     if grey_picks and len(grey_picks) >= 2 and not params.mono:
         params.balance = grey_balance(grey_picks, params)
@@ -524,6 +644,7 @@ def _frame_params(stats: FrameStats, roll: RollModel, film=None) -> FrameParams:
         if stats.samples is not None:
             own = _unmixed_median(stats, base, film.matrix_array)
             anchor = roll.meter + pull * (own - roll.meter)
+    if film is not None:
         return FrameParams(base=np.asarray(base, np.float32), slopes=film.slopes_array, anchor=float(anchor),
                            gamma=float(film.gamma), crosstalk=film.matrix_array)
     return FrameParams(base=np.asarray(base, np.float32), slopes=roll.slopes, anchor=float(anchor))
@@ -592,6 +713,7 @@ PAPER_SHOULDER, PAPER_TOE = 6.0, 6.0           # knee sharpness (per decade)
 BEYOND_WHITE = (PAPER_WHITE + 0.15, PAPER_WHITE + 0.55)   # log exposure where colour fades to neutral
 PRINT_ENDS = (0.5, 99.5)      # film-pixel percentiles taken as shadow and highlight ends
 SAME_FILM_TOLERANCE = 0.05    # colour difference (log10) between a frame's base and the roll's
+REBATES_AGREE = 0.8           # share of the frames' rebates that must show one base for it to overrule a reference
 MIN_ROLL_COLOUR = 3           # frames needed before the roll's colour replaces a frame's own
 PRINT_POWER = 1.4             # display value = normalized density ** (1 / 1.4), as in the Classic engine
 PRINT_LUMA = np.array([0.25, 0.5, 0.25], np.float32)
@@ -646,7 +768,16 @@ def srgb_encode(linear: np.ndarray) -> np.ndarray:
     return np.where(x <= 0.0031308, x * 12.92, 1.055 * np.power(x, 1 / 2.4) - 0.055).astype(np.float32)
 
 
-def _tone(lin: np.ndarray, shoulder: float, toe: float, paper: bool = False) -> np.ndarray:
+def _tone(lin: np.ndarray, shoulder: float, toe: float, paper: bool = False, model=None) -> np.ndarray:
+    """Linear light -> display light. ``model`` ((profile, contrast) for Print and Cineon, else None) sends it
+    through the printing paper's curve, or onto the Cineon log scale (what the 3D LUT takes; the display light is
+    then made in ``_colour_out``). The light comes without the contrast applied: it is the paper's grade, or the
+    slope of the log scale."""
+    if model is not None:
+        kind, contrast = model
+        if kind == cineon.NAME:
+            return cineon.code(lin, contrast, auto=paper).astype(np.float32)
+        return paper_module.tone(lin, contrast, auto=paper).astype(np.float32)
     lin = np.maximum(lin, 0)
     if paper:                         # Auto print: already toned; the ends clip like a print's black and white
         return np.minimum(lin, 1.0)
@@ -659,17 +790,64 @@ LUT_LOW, LUT_STEPS = -6.0, 1024          # log10 exposure range of the preview l
 _LUT_CACHE: dict = {}
 
 
-def _preview_lut(gain: float, shoulder: float, toe: float, paper: bool = False) -> np.ndarray:
+def _preview_lut(gain: float, shoulder: float, toe: float, paper: bool = False, model=False) -> np.ndarray:
     """log exposure (step 1/1024 from -6 to +4) -> sRGB 8-bit, for fast previews."""
-    key = (round(gain, 6), shoulder, toe, bool(paper))
+    key = (round(gain, 6), shoulder, toe, bool(paper), model or False)
     lut = _LUT_CACHE.get(key)
     if lut is None:
         x = LUT_LOW + np.arange(10 * LUT_STEPS + 1, dtype=np.float64) / LUT_STEPS
-        lut = np.rint(srgb_encode(_tone(MID_GREY * 10 ** (gain * x), shoulder, toe, paper)) * 255).astype(np.uint8)
+        light = MID_GREY * 10 ** x if model else MID_GREY * 10 ** (gain * x)
+        lut = np.rint(srgb_encode(_tone(light, shoulder, toe, paper, (model, gain) if model else None)) * 255).astype(np.uint8)
         if len(_LUT_CACHE) > 32:
             _LUT_CACHE.clear()
         _LUT_CACHE[key] = lut
     return lut
+
+
+def _light_lut(gain: float, shoulder: float, toe: float, paper: bool = False, model=False) -> np.ndarray:
+    """As ``_preview_lut``, but stopping at the display light (float32, 0..1), for an output colour matrix."""
+    key = ("light", round(gain, 6), shoulder, toe, bool(paper), model or False)
+    lut = _LUT_CACHE.get(key)
+    if lut is None:
+        x = LUT_LOW + np.arange(10 * LUT_STEPS + 1, dtype=np.float64) / LUT_STEPS
+        light = MID_GREY * 10 ** x if model else MID_GREY * 10 ** (gain * x)
+        lut = np.clip(_tone(light, shoulder, toe, paper, (model, gain) if model else None), 0.0, 1.0).astype(np.float32)
+        _LUT_CACHE[key] = lut
+    return lut
+
+
+ENCODE_STEPS = 16384                      # linear light 0..1 -> 8-bit sRGB, by table (a fifth of a level at black)
+_SRGB8 = None
+
+
+def _to_srgb8(light: np.ndarray, out: np.ndarray) -> None:
+    global _SRGB8
+    if _SRGB8 is None:
+        _SRGB8 = np.rint(srgb_encode(np.arange(ENCODE_STEPS + 1) / ENCODE_STEPS) * 255).astype(np.uint8)
+    index = np.clip(light, 0.0, 1.0)
+    index *= ENCODE_STEPS
+    index += 0.5
+    out[...] = _SRGB8[index.astype(np.int32)]
+
+
+def _colour_out(light: np.ndarray, output, out: np.ndarray) -> None:
+    """Display light -> the output rows: ``output`` = (matrix or None, space, curve or None, look or None).
+    With a look (the Cineon profile) what comes in is Cineon log, taken to display light by its 3D LUT. Then the last
+    tone adjustments (shadows, highlights, the free curve: tone_curve.light_lut), then the output colour: the
+    Print profile's light is the paper's (its own primaries, through Rec.2020); other spaces than sRGB take the
+    light from sRGB primaries."""
+    matrix, space, curve, look = output
+    if look is not None:                  # the Cineon profile: ``light`` is Cineon log; (cube or None, strength)
+        light = cineon.light(light, *look)
+    if curve is not None:
+        light = tone_curve.through_light(light, curve)
+    if matrix is not None:
+        light = light @ matrix.T
+    if out.dtype == np.uint8 and space == "sRGB":
+        _to_srgb8(light, out)
+        return
+    encoded = colour.encode(light, space)
+    out[...] = encoded if out.dtype == np.float32 else np.rint(encoded * 255.0)
 
 
 CHUNK_ROWS = 256                          # rows processed at a time: bounded memory at full resolution
@@ -718,15 +896,25 @@ def _linear_lut(gain: float, scene: float = 0.0) -> np.ndarray:
     return lut
 
 
-def _encode_lut(shoulder: float, toe: float, paper: bool = False, gain: float = 1.0, scene: float = 0.0) -> np.ndarray:
+def _encode_lut(shoulder: float, toe: float, paper: bool = False, gain: float = 1.0, scene: float = 0.0,
+                model=False, light: bool = False) -> np.ndarray:
     """log10(linear light) from -6 to +2 -> sRGB 8-bit through the tone shoulder. With ``scene`` (Auto
-    print) the input is log10 scene exposure: back through the print tone, then the contrast."""
-    key = (shoulder, toe, bool(paper), round(gain, 6) if scene else 1.0, round(scene, 6))
+    print) the input is log10 scene exposure: back through the print tone, then the contrast. With ``model``
+    (the Print profile) the contrast is the paper's grade, applied in the tone."""
+    key = (shoulder, toe, bool(paper), round(gain, 6) if scene or model else 1.0, round(scene, 6), model or False,
+           bool(light))
     lut = _ENC_CACHE.get(key)
     if lut is None:
         y = LUT_LOW + np.arange(8 * LUT_STEPS + 1, dtype=np.float64) / LUT_STEPS
-        linear = MID_GREY * 10 ** (gain * scene_to_print(y, scene)) if scene else 10 ** y
-        lut = np.rint(srgb_encode(_tone(linear, shoulder, toe, paper)) * 255).astype(np.uint8)
+        if scene:
+            linear = MID_GREY * 10 ** ((1.0 if model else gain) * scene_to_print(y, scene))
+        else:
+            linear = 10 ** y
+        toned = _tone(linear, shoulder, toe, paper, (model, gain) if model else None)
+        if light:                         # the display light itself, for an output colour matrix
+            lut = np.clip(toned, 0.0, 1.0).astype(np.float32)
+        else:
+            lut = np.rint(srgb_encode(toned) * 255).astype(np.uint8)
         _ENC_CACHE.clear() if len(_ENC_CACHE) > 32 else None
         _ENC_CACHE[key] = lut
     return lut
@@ -746,7 +934,8 @@ def _neutral_above_white(lin: np.ndarray) -> np.ndarray:
 
 
 def _map_rows(log_e: np.ndarray, offsets: np.ndarray, gain: float, saturation: float, shoulder: float, paper: bool,
-              toe: float, fast: bool, matrix: np.ndarray | None, out: np.ndarray, scene: float = 0.0) -> None:
+              toe: float, fast: bool, matrix: np.ndarray | None, out: np.ndarray, scene: float = 0.0,
+              model=False, output=None) -> None:
     """log exposure rows -> output rows: uint8 through look-up tables (previews) or exact float32.
 
     ``matrix`` (camera profile, linear camera-film RGB -> linear sRGB, neutral-preserving) is applied
@@ -755,15 +944,19 @@ def _map_rows(log_e: np.ndarray, offsets: np.ndarray, gain: float, saturation: f
     tone again, so the profile corrects the same colours at every brightness."""
     if matrix is None:
         scene = 0.0
+    light_gain = 1.0 if model else gain        # the Print profile's contrast is the paper's grade (in the tone)
     if fast and matrix is None:
-        lut = _preview_lut(gain, shoulder, toe, paper)
+        lut = _light_lut(gain, shoulder, toe, paper, model) if output else _preview_lut(gain, shoulder, toe, paper, model)
+        target = np.empty(log_e.shape, np.float32) if output else out
         for c in range(3):
             index = (log_e[..., c] + (offsets[c] - LUT_LOW)) * LUT_STEPS
             np.clip(index, 0, len(lut) - 1, out=index)
-            out[..., c] = lut[index.astype(np.int32)]
+            target[..., c] = lut[index.astype(np.int32)]
+        if output:
+            _colour_out(target, output, out)
         return
     if fast:
-        linear = _linear_lut(gain, scene)
+        linear = _linear_lut(light_gain, scene)
         lin = np.empty(log_e.shape, np.float32)
         for c in range(3):
             index = (log_e[..., c] + (offsets[c] - LUT_LOW)) * LUT_STEPS
@@ -774,15 +967,18 @@ def _map_rows(log_e: np.ndarray, offsets: np.ndarray, gain: float, saturation: f
         np.log10(mixed, out=mixed)
         mixed -= LUT_LOW
         mixed *= LUT_STEPS
-        encode = _encode_lut(shoulder, toe, paper, gain, scene)
+        encode = _encode_lut(shoulder, toe, paper, gain, scene, model, light=bool(output))
         np.clip(mixed, 0, len(encode) - 1, out=mixed)
-        out[...] = encode[mixed.astype(np.int32)]
+        if output:
+            _colour_out(encode[mixed.astype(np.int32)], output, out)
+        else:
+            out[...] = encode[mixed.astype(np.int32)]
         return
     x = log_e + offsets
     if scene:                                  # Auto print: camera matrix on scene exposure, then the tone again
         mixed = np.power(np.float32(10.0), print_to_scene(x, scene).astype(np.float32)) @ matrix.T.astype(np.float32)
         x = scene_to_print(np.log10(np.maximum(mixed, 1e-6)), scene).astype(np.float32)
-    x = x * np.float32(gain)
+    x = x * np.float32(light_gain)
     np.clip(x, -12.0, 12.0, out=x)             # extreme frames (blank, clipped) stay finite
     lin = MID_GREY * np.power(np.float32(10.0), x)
     if matrix is not None and not scene:
@@ -790,7 +986,11 @@ def _map_rows(log_e: np.ndarray, offsets: np.ndarray, gain: float, saturation: f
     if saturation != 1.0:
         luma = lin @ np.array([0.2126, 0.7152, 0.0722], np.float32)
         lin = luma[..., None] + np.float32(saturation) * (lin - luma[..., None])
-    encoded = srgb_encode(_tone(lin, shoulder, toe, paper))
+    toned = _tone(lin, shoulder, toe, paper, (model, gain) if model else None)
+    if output:
+        _colour_out(np.clip(toned, 0.0, 1.0).astype(np.float32), output, out)
+        return
+    encoded = srgb_encode(toned)
     out[...] = encoded if out.dtype == np.float32 else np.rint(encoded * 255.0)
 
 
@@ -818,8 +1018,11 @@ def render(values: np.ndarray | None, params: FrameParams | None, *, cyan: int =
            yellow: int = 0, density: int = 0, contrast: float = 1.0, saturation: float = 1.0,
            profile: str = "Natural", rotation: int = 0, mirror: bool = False, auto_crop: bool = False,
            show_clipping: bool = False, output_float: bool = False, log_e: np.ndarray | None = None,
-           camera_matrix: np.ndarray | None = None, denoise: bool = True) -> np.ndarray:
-    """Positive image: uint8 sRGB (preview / JPEG) or float32 sRGB-encoded 0..1 (16-bit TIFF).
+           camera_matrix: np.ndarray | None = None, denoise: bool = True, space: str = "sRGB",
+           curve: np.ndarray | None = None, cube=None, cube_strength: float = 1.0) -> np.ndarray:
+    """Positive image: uint8 (preview / JPEG) or float32 encoded 0..1 (16-bit TIFF), in ``space`` (sRGB, or
+    Display P3 / Rec. 2020 for exports; see colour.py). The Print profile's colours are the RA-4 paper's:
+    its primaries, through Rec.2020, into ``space``.
 
     ``log_e`` (from ``scene_log_exposure``) can be passed to skip the inversion (it is not modified).
     Otherwise ``values`` are inverted strip by strip, so a 45 MP frame never needs more than one
@@ -829,8 +1032,15 @@ def render(values: np.ndarray | None, params: FrameParams | None, *, cyan: int =
     gain = contrast * tone_contrast
     # printer lights: + C removes red light (more cyan in the print); + D brightens (as in Classic)
     offsets = np.array([-cyan, -magenta, -yellow], np.float32) * POINT + density * POINT
-    fast = not output_float and saturation == 1.0
+    fast = not output_float and saturation == 1.0 and space == "sRGB"
     paper = bool(params.print_paper) if params is not None else False
+    # Print: tone through a printing paper's curve. Cineon: film-scanner log values, shown through ``cube`` (a
+    # cineon.Cube, the 3D LUT) or, without one, by the standard conversion
+    model = profile if profile in (paper_module.NAME, cineon.NAME) else False
+    out_matrix = colour.output_matrix(space, paper=model == paper_module.NAME)
+    look = (cube, float(cube_strength)) if model == cineon.NAME else None
+    # ``curve``: shadows, highlights and the free curve as a table on linear light (tone_curve.light_lut)
+    output = (out_matrix, space, curve, look) if out_matrix is not None or curve is not None or look else None
     matrix = None if camera_matrix is None or (params is not None and params.mono) else camera_matrix
     scene = print_scene_range(params) if paper and matrix is not None else 0.0
     source = log_e if log_e is not None else values
@@ -847,7 +1057,8 @@ def render(values: np.ndarray | None, params: FrameParams | None, *, cyan: int =
         if sigma:
             chunk = chroma_denoise(chunk, sigma)
         chunk = chunk[top - first:top - first + CHUNK_ROWS]
-        _map_rows(chunk, offsets, gain, saturation, shoulder, paper, toe, fast, matrix, plane[top:top + CHUNK_ROWS], scene)
+        _map_rows(chunk, offsets, gain, saturation, shoulder, paper, toe, fast, matrix, plane[top:top + CHUNK_ROWS], scene,
+                  model, output)
 
     starts = range(0, source.shape[0], CHUNK_ROWS)
     if source.shape[0] * source.shape[1] > PARALLEL_MIN_PIXELS:   # NumPy releases the GIL: strips run in parallel
@@ -857,6 +1068,13 @@ def render(values: np.ndarray | None, params: FrameParams | None, *, cyan: int =
         for top in starts:
             strip(top)
 
+    return finish_plane(plane, rotation, mirror, auto_crop, show_clipping, output_float)
+
+
+def finish_plane(plane: np.ndarray, rotation: int, mirror: bool, auto_crop: bool, show_clipping: bool,
+                 output_float: bool) -> np.ndarray:
+    """What follows the tone, the same after the CPU's render and the GPU's: mirror, rotation, the automatic
+    crop and the clipping marks."""
     if mirror:
         plane = np.fliplr(plane)
     steps = (rotation % 360) // 90

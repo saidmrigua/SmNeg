@@ -11,7 +11,8 @@ import numpy as np
 import rawpy
 from PIL import Image, ImageOps
 
-from .flat_field import RAW_EXTENSIONS, apply_flat_field
+from . import paper
+from .flat_field import RAW_EXTENSIONS, apply_flat_field, build_flat_field, orient_gain, sensor_gain
 
 
 def decode_negative(source_path: str, full_resolution: bool) -> np.ndarray:
@@ -53,6 +54,42 @@ def decode_negative(source_path: str, full_resolution: bool) -> np.ndarray:
                     rgb.thumbnail((1600, 1600))
                 values = np.asarray(rgb, dtype=np.float32) / 255.0
     return values
+
+
+def load_flat_field(source_path: str) -> np.ndarray:
+    """The flat-field gain from a RAW of the light without film, in the sensor's orientation: each scan gets it
+    turned like itself (a camera pointing down may tag the flat and the frames differently)."""
+    return sensor_gain(build_flat_field(decode_negative(str(source_path), False)), raw_flip(source_path))
+
+
+def raw_flip(source_path: str) -> int:
+    """LibRaw's orientation flag of a RAW (0 for other files): how decode_negative turns it upright."""
+    if Path(source_path).suffix.lower() not in RAW_EXTENSIONS:
+        return 0
+    try:
+        with rawpy.imread(str(source_path)) as raw:
+            return int(raw.sizes.flip)
+    except Exception:          # unreadable here: decode_negative will say why
+        return 0
+
+
+def decoded_point(source_path: str, x: float, y: float) -> tuple[float, float]:
+    """A point of the camera's frame as live view shows it (0..1), in the decoded scan: LibRaw turns a RAW
+    upright from the camera's orientation flag (a camera pointing down at a copy stand may set any)."""
+    return flip_point(x, y, raw_flip(source_path))
+
+
+def decoded_rect(source_path: str, rect) -> tuple[float, float, float, float]:
+    """A region (x0, y0, x1, y1) of the camera's frame, in the decoded scan (see decoded_point)."""
+    flip = raw_flip(source_path)
+    (ax, ay), (bx, by) = flip_point(rect[0], rect[1], flip), flip_point(rect[2], rect[3], flip)
+    return min(ax, bx), min(ay, by), max(ax, bx), max(ay, by)
+
+
+def flip_point(x: float, y: float, flip: int) -> tuple[float, float]:
+    """(x, y) of the sensor's frame (0..1) after LibRaw's flip: 3 = 180 degrees, 5 = 90 counter-clockwise,
+    6 = 90 clockwise."""
+    return {3: (1 - x, 1 - y), 5: (y, 1 - x), 6: (1 - y, x)}.get(flip, (x, y))
 
 
 def apply_orientation(pixels: np.ndarray, orientation: int) -> np.ndarray:
@@ -109,6 +146,8 @@ def _decode_tiff_16bit(path: Path, full_resolution: bool) -> np.ndarray | None:
 def tone_curve(levels: np.ndarray, profile: str) -> np.ndarray:
     if profile == "Flat":
         return 0.12 + 0.76 * levels
+    if profile == paper.NAME:              # "Print": the display levels through a printing paper's curve
+        return paper.classic_curve(levels)
     return 0.35 * levels + 0.65 * (3 * levels**2 - 2 * levels**3)
 
 
@@ -153,7 +192,7 @@ class OfficialFilmEngine:
         try:
             values = decode_negative(source_path, full_resolution)
             if flat_field is not None:
-                values = apply_flat_field(values, flat_field)
+                values = apply_flat_field(values, orient_gain(flat_field, raw_flip(source_path)))
 
             # density is computed from the inner 20%-80% region to avoid the edges
             height, width = values.shape[:2]

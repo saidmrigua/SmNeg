@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 Said Mrigua
 """Application entry point."""
+import signal
 import sys
 from pathlib import Path
 
+from PySide6.QtCore import QTimer
 from PySide6.QtGui import QColorSpace, QIcon, QSurfaceFormat
 from PySide6.QtWidgets import QApplication
 
@@ -29,5 +31,13 @@ def main() -> int:
     if icon.is_file():
         app.setWindowIcon(QIcon(str(icon)))
     window = SMnegWindow()
+    QTimer.singleShot(4000, window.updates.check)     # a new version? asked once the window is up
     window.show()
+    # Asked to stop from outside (kill, a restart script, Ctrl-C): close like the window's own close button, so
+    # the project is saved. Python only sees a signal between two of its own instructions: a timer gives it some.
+    for number in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(number, lambda *_: QTimer.singleShot(0, window.close))
+    heartbeat = QTimer()
+    heartbeat.timeout.connect(lambda: None)
+    heartbeat.start(250)
     return app.exec()

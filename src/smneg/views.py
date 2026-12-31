@@ -101,8 +101,8 @@ class FrameCard(QFrame):
         self.frame_idx = item.index
         mirror_tag = " [M]" if item.mirror else ""
         self.lbl_id.setText(f"#{item.index + 1:02d} ({item.rotation}°){mirror_tag}")
-        self.lbl_crop_indicator.setText("CROP:ON" if item.auto_crop else "CROP:OFF")
-        self.lbl_crop_indicator.setStyleSheet("color: #00E5FF;" if item.auto_crop else "color: #777;")
+        self.lbl_crop_indicator.setText("CROP:ON" if item.cropped else "CROP:OFF")
+        self.lbl_crop_indicator.setStyleSheet("color: #00E5FF;" if item.cropped else "color: #777;")
 
         self.lbl_c.setText(f"C:{item.cyan:+d}")
         self.lbl_m.setText(f"M:{item.magenta:+d}")
@@ -449,7 +449,7 @@ class EnlargedView(QFrame):
     def update_view(self, item: FrameItem, rendered_rgb: np.ndarray):
         mirror_tag = " [M]" if item.mirror else ""
         self.lbl_id.setText(f"#{item.index + 1:02d} ({item.rotation}°){mirror_tag}")
-        self.lbl_crop.setText("CROP:ON" if item.auto_crop else "CROP:OFF")
+        self.lbl_crop.setText("CROP:ON" if item.cropped else "CROP:OFF")
 
         self.lbl_c.setText(f"C:{item.cyan:+d}")
         self.lbl_m.setText(f"M:{item.magenta:+d}")

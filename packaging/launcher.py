@@ -96,6 +96,9 @@ def self_test() -> int:   # returns 1 on failure; exits the process itself on su
 
 
 if __name__ == "__main__":
+    if "--camera-helper" in sys.argv:          # the camera helper process (camera_client.helper_command)
+        from smneg.camera_helper import main as camera_helper
+        sys.exit(camera_helper())
     if "--self-test" in sys.argv:
         sys.exit(self_test())
     from smneg.app import main

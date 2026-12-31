@@ -435,3 +435,43 @@ def test_embedded_profile_decides_how_a_scan_is_linearized(tmp_path):
     for name, tolerance in (("gamma16.tif", 2e-4), ("linear16.tif", 2e-5), ("srgb16.tif", 3e-4), ("adobe.png", 0.006)):
         values = sc.load_linear(str(tmp_path / name), True)
         np.testing.assert_allclose(values[0, :, 1], ramp, atol=tolerance, err_msg=name)
+
+
+def test_a_film_base_measured_again_is_never_a_pictures_centre():
+    """With nobody to ask (a base read again through a new flat field): the clear film at the centre, or the
+    scan's own rebate when a picture is in it, and nothing when no such film is there."""
+    st, li = STOCKS["Portra-like"], LIGHTS["D65"]
+    refl, _boxes, rebate = scene("balanced", np.random.default_rng(11), H, W, small_wedge=True)
+    raw = expose(refl, rebate, st, li)
+    true_base = np.median(raw[rebate], axis=0)
+    leader = np.tile(true_base, (60, 90, 1)).astype(np.float32)
+
+    def off(base):
+        return np.abs(np.log10(base) - np.log10(true_base)).max()
+    assert off(sc.clear_film_base([leader])) < 0.005                      # clear film: its centre
+    assert off(sc.measure_film_base([raw])[0]) > 0.1                      # a frame: its centre is the picture
+    assert off(sc.clear_film_base([raw])) < 0.01                          # ... so its rebate is taken
+    assert off(sc.clear_film_base([raw], like=true_base * np.float32(1.15))) < 0.01    # the film measured before
+    assert sc.clear_film_base([raw], like=true_base * np.array([1, 1.5, 1], np.float32)) is None   # another film
+    assert sc.clear_film_base([leader * np.float32(0.4)], like=true_base) is None      # that colour, far too dark
+    b = int(0.04 * H) + 2
+    assert sc.clear_film_base([raw[b:-b, b:-b]]) is None                  # no clear film on it: nothing, no guess
+
+
+def test_a_film_base_reference_the_frames_contradict_is_overruled(portra):
+    """A reference measured on a picture left every frame without the roll's colour: the frames' own rebates,
+    when they agree with each other, are the film in the holder."""
+    import dataclasses
+    _, _, stats, model = portra
+    wrong = model.base * np.array([0.46, 0.40, 0.55], np.float32)
+    roll = sc.roll_model(stats, reference=wrong)
+    assert roll.reference_off > 0.1 and np.abs(np.log10(roll.base) - np.log10(model.base)).max() < 0.01
+    assert roll.colour_ends is not None and np.allclose(roll.colour_ends, model.colour_ends, atol=0.02)
+    darker = sc.roll_model(stats, reference=model.base * np.float32(0.8))     # another exposure, the same film
+    assert darker.reference_off == 0 and np.allclose(darker.base, model.base * 0.8, rtol=1e-4)
+    few = sc.roll_model(stats[:2], reference=wrong)                           # two frames do not overrule it
+    assert few.reference_off == 0 and np.allclose(few.base, wrong, rtol=1e-4)
+    mixed = [dataclasses.replace(s, base=s.base * np.array([1, 1 + 0.3 * (k % 3), 1], np.float32))
+             for k, s in enumerate(stats)]                                    # rebates that do not agree: no verdict
+    kept = sc.roll_model(mixed, reference=wrong)
+    assert kept.reference_off == 0 and np.allclose(kept.base, wrong, rtol=1e-4)

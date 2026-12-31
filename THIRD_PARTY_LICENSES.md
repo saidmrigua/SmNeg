@@ -12,6 +12,10 @@ packages below. They are **not modified** by SMneg and keep their own licenses.
 | [NumPy](https://numpy.org/) | array math | BSD-3-Clause |
 | [Pillow](https://python-pillow.org/) | TIFF/JPEG/PNG I/O, JPEG export | HPND |
 | [tifffile](https://github.com/cgohlke/tifffile) (optional) | 16-bit TIFF with XMP | BSD-3-Clause |
+| [python-gphoto2](https://github.com/jim-easterbrook/python-gphoto2) (macOS, Linux) | camera tethering binding, run in a separate helper process | LGPL-3.0-or-later |
+| [libgphoto2](http://www.gphoto.org/) (inside python-gphoto2) | camera control over USB (PTP) | LGPL-2.1-or-later |
+| libusb, libexif, libltdl, libintl (inside python-gphoto2) | USB access, EXIF, plug-in loading, messages for libgphoto2 | LGPL-2.1-or-later (libltdl: LGPL-2.0-or-later) |
+| libgd, libjpeg-turbo, libpng, libtiff, libwebp, libavif, libaom, dav1d, libvmaf, FreeType, Fontconfig, zstd, liblzma (inside python-gphoto2) | picture formats for libgphoto2's drivers | permissive licenses (BSD, MIT, zlib and similar; FreeType: FTL) |
 | [PyInstaller](https://pyinstaller.org/) (build only) | packaging the apps | GPL-2.0 with an exception that allows distributing the built apps under any license |
 
 ## Source install (`pip install smneg`)

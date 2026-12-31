@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "smneg"
-version = "0.2.0"
+version = "0.2.2"
 description = "Film negative inversion for camera scanning (RAW/TIFF to positive) with a printer-lights color workflow."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -28,6 +28,8 @@ dependencies = [
     "numpy>=1.24",
     "Pillow>=10.0",
     "tifffile>=2023.1",
+    # tethering: libgphoto2 2.5.34 bundled in the wheels (macOS and Linux; Windows has no wheel)
+    "gphoto2>=2.6.4; sys_platform == 'darwin' or sys_platform == 'linux'",
 ]
 
 [project.urls]
@@ -52,4 +54,4 @@ testpaths = ["tests"]
 pythonpath = ["src"]
 
 [tool.setuptools.package-data]
-smneg = ["assets/*"]
+smneg = ["assets/*", "assets/looks/*.cube"]

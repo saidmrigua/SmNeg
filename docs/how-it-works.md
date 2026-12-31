@@ -70,7 +70,16 @@ Each step has a physical meaning and is measured, not guessed:
    Off, the engine gives the **flat master** described below.
    **Flat master tone.** "Natural" reproduces scene contrast 1:1 (flat, no added contrast) with a soft shoulder
    above 80 % so highlights never clip hard. "Flat" lowers contrast to 0.85, "S Curve" raises it to 1.25.
-7. **Camera profile (optional, `CAMERA` button).** A profile measured on an IT8 *transparency* target
+   **"Print"** sends the picture through a printing paper's characteristic curve instead (`paper.py`): paper
+   density against the film's normalised density, a straight middle (the grade; the contrast key changes it), a
+   long soft toe into paper white and a short shoulder into paper black, then the paper's reflectance.
+   Highlights roll off instead of clipping and mid-tones have a print's density. The three values are the
+   light of the paper's three dye layers, and a chromogenic (RA-4) paper's red, green and blue are not a
+   display's: they are read as RGB in the **paper's primaries** (`colour.py`; from a spectral model of the
+   paper's cyan, magenta and yellow dyes, `tools/ra4_primaries.py`), taken into linear **Rec.2020**, which holds
+   every colour the paper can make, and from there to the output space (sRGB on screen; sRGB, Display P3 or
+   Rec. 2020 in exported files). Paper white goes to the output's white, so greys stay neutral.
+7. **Camera profile (optional, the `CAMERA` field).** A profile measured on an IT8 *transparency* target
    (for example Provia, made with `it8_profiler`) describes the scanning set-up: camera sensor + light
    source. Its matrix (camera RGB → XYZ D50) is converted to camera RGB → linear sRGB and scaled so that
    equal channels stay neutral. It is applied in linear light after the inversion, so greys are kept and
@@ -79,11 +88,15 @@ Each step has a physical meaning and is measured, not guessed:
    correction at every brightness. Above white (film holder, sprocket holes) colour fades to
    neutral first, so the matrix cannot create false colours there. The profile is valid only for the
    camera + light it was measured with, and it does not calibrate the film.
-8. **Film profile (optional, `FILM` button).** Calibrated from a ColorChecker 24 photographed on the
-   film and scanned on the same set-up (see [calibration.md](calibration.md)). It holds a 3×3 **dye
-   crosstalk matrix** applied to density above base (rows sum to 1, so greys stay grey), the **dye-layer
-   slopes** measured on the chart's six greys (they replace the roll estimate), and the **film contrast**
-   (gamma). The fit minimizes CIEDE2000 to the chart's published values with lightness at half weight.
+8. **Film profile (optional, the `FILM` field).** Calibrated from a chart of 24 patches photographed on the
+   film and scanned on the same set-up: a ColorChecker Classic 24 or a Spyder Checkr 24 (see
+   [calibration.md](calibration.md)). It holds a 3×3 **dye crosstalk matrix** applied to density above base
+   (rows sum to 1, so greys stay grey), the **dye-layer slopes** measured on the chart's six greys (they
+   replace the roll estimate), and the **film contrast** (gamma). The fit minimizes CIEDE2000 to the chart's
+   published values with lightness at half weight. The two charts carry the same colours in another layout:
+   the four clicked corners are read as each chart, each way round, and the reading closest to that chart's
+   own colours is kept. When even that one stays far from them after the fit (a mean error above 10, where a
+   chart that is read gives 2 to 5), the chart was not read and no profile is made.
    It acts at render time; the scan, base and statistics stay raw.
 9. **Output** is encoded as sRGB and exports embed an sRGB ICC profile.
 
@@ -150,7 +163,7 @@ Applied to the inverted base, in this order:
 Manual crops and the straighten angle belong to the picture, not to the screen: when rotation or mirror changes, the crop box
 is moved with the content (`crop.reorient`), so it keeps framing the same part of the scene.
 
-Then the window adds the tone profile (*Natural*, *Flat*, *S Curve*), sharpness, manual crop and
+Then the window adds the tone profile (*Natural*, *Flat*, *S Curve*, *Print*), sharpness, manual crop and
 straightening. Because the pipeline is pure NumPy on the same base array, changing a key re-renders without
 re-decoding the file.
 

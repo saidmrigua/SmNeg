@@ -5,3 +5,5 @@ numpy>=1.24
 Pillow>=10.0
 # 16-bit TIFF export with ICC profile and XMP metadata
 tifffile>=2023.1
+# camera tethering (macOS / Linux): python-gphoto2 with libgphoto2 bundled
+gphoto2>=2.6.4; sys_platform == 'darwin' or sys_platform == 'linux'

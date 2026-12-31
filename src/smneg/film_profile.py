@@ -2,8 +2,8 @@
 # Copyright 2026 Said Mrigua
 """Film profile: calibration of a film + scanning set-up from a colour chart photographed on the film.
 
-A ColorChecker shot in daylight on a roll, scanned on the usual rig, gives three things the automatic
-engine can only estimate:
+A chart of 24 patches (a ColorChecker Classic or a Spyder Checkr 24) shot in daylight on a roll, scanned on the
+usual rig, gives three things the automatic engine can only estimate:
 
 * a **dye crosstalk matrix** in density. The cyan, magenta and yellow dyes (and the camera's overlapping
   filters) each leak into the other channels; that leak is linear in density, so it is undone by a 3x3
@@ -27,6 +27,9 @@ from pathlib import Path
 import numpy as np
 
 # ----------------------------------------------------------------------------- chart reference
+# Two charts carry the same 24 colours, made with other pigments (2 dE00 apart on average, 5 at most) and laid out
+# differently. Both sets of values are held in the ColorChecker's order: dark skin ... cyan, white ... black.
+#
 # X-Rite ColorChecker Classic 24, published CIELAB D50 (2°), formulation since November 2014.
 # Row-major as printed: row 1 = dark skin ... cyan, row 4 = white ... black.
 COLORCHECKER_24_NAMES = (
@@ -43,9 +46,42 @@ COLORCHECKER_24_LAB_D50 = np.array([
     [50.63, 51.28, -14.12], [49.57, -29.71, -28.32], [95.19, -1.03, 2.93], [81.29, -0.57, 0.44],
     [66.89, -0.75, -0.06], [50.76, -0.13, 0.14], [35.63, -0.46, -0.48], [20.64, 0.07, -0.46],
 ])
+# Datacolor Spyder Checkr 24: the "classic" colours of the SpyderCheckr (its columns E to H), Datacolor's published
+# CIELAB values (D50: under it they give the sRGB values Datacolor publishes next to them). In Datacolor's own
+# names the order below is 6H ... 1H, 1G ... 6G, 6F ... 1F, 1E ... 6E.
+SPYDER_CHECKR_24_LAB_D50 = np.array([
+    [36.13, 14.15, 15.78], [65.10, 18.14, 18.68], [48.82, -5.11, -23.08], [42.03, -15.78, 22.93],
+    [54.38, 8.84, -25.71], [70.19, -31.85, 1.98], [60.94, 38.21, 61.31], [37.80, 7.30, -43.04],
+    [49.81, 48.50, 15.76], [28.88, 19.36, -24.48], [72.45, -23.57, 60.47], [71.65, 23.74, 72.28],
+    [24.75, 13.78, -49.48], [54.14, -40.76, 34.75], [41.05, 60.75, 31.17], [83.61, 3.36, 87.02],
+    [50.49, 53.45, -13.55], [47.12, -32.52, -28.75], [96.04, 2.16, 2.60], [80.44, 1.17, 2.05],
+    [65.52, 0.69, 1.86], [49.62, 0.58, 1.56], [33.55, 0.35, 1.40], [16.91, 1.43, -0.81],
+])
 ROWS, COLS = 4, 6
 GREYS = np.arange(18, 24)            # white .. black
 TONE_GREYS = np.arange(18, 23)       # white .. 3.5: the straight part used for gamma (black sits in the toe)
+
+
+@dataclass(frozen=True, eq=False)
+class Chart:
+    """A chart of 24 patches in 4 rows of 6. ``lab_d50``: its colours, in the ColorChecker's order. ``places``:
+    which of them sits in each cell of the grid, row by row (the same four colours are in the corners of both
+    charts, so the same four clicks describe either)."""
+    name: str
+    lab_d50: np.ndarray
+    places: tuple
+
+
+COLORCHECKER = Chart("ColorChecker Classic 24", COLORCHECKER_24_LAB_D50, tuple(range(ROWS * COLS)))
+# Datacolor lays the colours out as a serpentine: rows 1 and 3 run the other way (bluish green ... dark skin,
+# cyan ... blue), rows 2 and 4 as on the ColorChecker
+SPYDER_CHECKR = Chart("Spyder Checkr 24", SPYDER_CHECKR_24_LAB_D50,
+                      tuple((5 - c, 6 + c, 17 - c, 18 + c)[r] for r in range(ROWS) for c in range(COLS)))
+CHARTS = (COLORCHECKER, SPYDER_CHECKR)
+# Mean colour error left on the chart after the fit. A chart that is read gives 2 to 5 (clicks a third of a patch
+# off, a chart seen at an angle and a real chart on film included); one that is not (another chart, the wrong
+# patches clicked, an ordinary picture) gives 16 or more.
+CHART_READ_LIMIT = 10.0
 
 # ----------------------------------------------------------------------------- colour maths
 _D50 = np.array([0.96422, 1.0, 0.82521])
@@ -152,18 +188,35 @@ class FilmProfile:
         return path
 
 
-def load_film_profile(path) -> FilmProfile:
-    data = json.loads(Path(path).read_text(encoding="utf-8"))
-    if data.get("kind") != "smneg-film-profile":
-        raise ValueError("Not an SMneg film profile.")
-    matrix = np.asarray(data.get("matrix"), float)
-    slopes = np.asarray(data.get("slopes"), float)
-    gamma = float(data.get("gamma", 0))
+def _check(matrix, slopes, gamma) -> None:
+    """ValueError when these are not the values of a film profile that can be used."""
+    matrix = np.asarray(matrix, float)
+    slopes = np.asarray(slopes, float)
+    gamma = float(gamma or 0)
     if matrix.shape != (3, 3) or slopes.shape != (3,) or not np.all(np.isfinite(matrix)) \
             or not np.all(np.isfinite(slopes)) or not np.all(slopes > 0) or not 0.1 < gamma < 3:
         raise ValueError("The film profile values are invalid.")
     if not np.allclose(matrix.sum(1), 1, atol=1e-3) or abs(np.linalg.det(matrix)) < 1e-3:
         raise ValueError("The crosstalk matrix must be invertible with rows summing to 1.")
+
+
+def is_usable(profile: FilmProfile) -> bool:
+    """The profile would load back (a fit on a chart that was not read can end with a matrix that does not)."""
+    try:
+        _check(profile.matrix, profile.slopes, profile.gamma)
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+def load_film_profile(path) -> FilmProfile:
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if data.get("kind") != "smneg-film-profile":
+        raise ValueError("Not an SMneg film profile.")
+    try:
+        _check(data.get("matrix"), data.get("slopes"), data.get("gamma", 0))
+    except TypeError as error:                  # not numbers at all
+        raise ValueError("The film profile values are invalid.") from error
     known = {f for f in FilmProfile.__dataclass_fields__}
     return FilmProfile(**{k: v for k, v in data.items() if k in known})
 
@@ -191,15 +244,16 @@ def _order_quad(points):
     return p[np.argsort(angle)]
 
 
-def candidate_layouts(points):
+def candidate_layouts(points, chart=COLORCHECKER):
     """The 8 ways (4 rotations x mirror) the clicked corner patches can map onto the chart.
-    Each layout gives the 24 patch centres (x, y), row-major in chart order."""
+    Each layout gives the 24 patch centres (x, y), in the ColorChecker's order of colours."""
     quad = _order_quad(points)
+    order = np.argsort(chart.places)              # the cell of the grid that holds each colour
     layouts = []
     for mirror in (False, True):
         q = quad[::-1] if mirror else quad
         for shift in range(4):
-            c = np.roll(q, -shift, axis=0)        # c[0]=patch 1, c[1]=patch 6, c[2]=patch 24, c[3]=patch 19
+            c = np.roll(q, -shift, axis=0)        # the grid's corners: first row's ends, then last row's, cyclic
             centres = []
             for r in range(ROWS):
                 v = r / (ROWS - 1)
@@ -208,7 +262,7 @@ def candidate_layouts(points):
                     top = c[0] + (c[1] - c[0]) * u
                     bottom = c[3] + (c[2] - c[3]) * u
                     centres.append(top + (bottom - top) * v)
-            layouts.append(np.array(centres))
+            layouts.append(np.array(centres)[order])
     return layouts
 
 
@@ -232,29 +286,30 @@ def _matrix(p):
     return m
 
 
-def predict(patches, base, matrix):
+def predict(patches, base, matrix, chart=COLORCHECKER):
     """Rendered chart (linear sRGB) for a crosstalk matrix, with slopes and contrast solved on the greys.
     Returns (rgb, slopes, gamma)."""
     density = (np.log10(base) - np.log10(np.clip(patches, 1e-6, None))) @ np.asarray(matrix).T
     g = density[TONE_GREYS]
     slopes = np.array([np.dot(g[:, 1], g[:, c]) / max(np.dot(g[:, c], g[:, c]), 1e-12) for c in range(3)])
     level = density * slopes                                  # green-equivalent density
-    target = np.log10(lab_to_xyz(COLORCHECKER_24_LAB_D50[TONE_GREYS], _D50)[:, 1])
+    target = np.log10(lab_to_xyz(chart.lab_d50[TONE_GREYS], _D50)[:, 1])
     gamma, offset = np.polyfit(target, level[TONE_GREYS].mean(1), 1)   # density = gamma·log10(Y) + offset
     gamma = max(gamma, 0.05)
     rgb = 10 ** ((level - offset) / gamma)
     return rgb, slopes, gamma
 
 
-def fit_film_profile(patches, base, name="Film profile", ridge=0.05, iterations=60):
-    """Fit the crosstalk matrix to a chart photographed on film. ``patches`` (24x3) and ``base`` (3,)
-    are linear scan values in the same units (before any unmix)."""
+def fit_film_profile(patches, base, name="Film profile", ridge=0.05, iterations=60, chart=COLORCHECKER):
+    """Fit the crosstalk matrix to a chart photographed on film. ``patches`` (24x3, in the ColorChecker's order
+    of colours) and ``base`` (3,) are linear scan values in the same units (before any unmix); ``chart`` gives
+    the colours the patches should have."""
     patches = np.asarray(patches, float)
     base = np.asarray(base, float)
-    reference = reference_lab_d65()
+    reference = reference_lab_d65(chart.lab_d50)
 
     def residuals(p):
-        rgb, _, _ = predict(patches, base, _matrix(p))
+        rgb, _, _ = predict(patches, base, _matrix(p), chart)
         de = delta_e2000(linear_srgb_to_lab(np.clip(rgb, 1e-6, None)), reference, k_l=2.0)
         return np.concatenate([de, ridge * 100 * np.asarray(p)])
 
@@ -282,7 +337,7 @@ def fit_film_profile(patches, base, name="Film profile", ridge=0.05, iterations=
             break
 
     def report(matrix):
-        rgb, slopes, gamma = predict(patches, base, matrix)
+        rgb, slopes, gamma = predict(patches, base, matrix, chart)
         lab = linear_srgb_to_lab(np.clip(rgb, 1e-6, None))
         colour_de = delta_e2000(lab, reference, k_l=2.0)
         return lab, colour_de, slopes, gamma
@@ -292,19 +347,36 @@ def fit_film_profile(patches, base, name="Film profile", ridge=0.05, iterations=
     grey_chroma = float(np.hypot(lab[GREYS, 1], lab[GREYS, 2]).mean())
     return FilmProfile(
         name=name, matrix=np.round(_matrix(p), 6).tolist(), slopes=np.round(slopes / slopes[1], 6).tolist(),
-        gamma=round(float(gamma), 6), delta_e_before=round(float(before.mean()), 3),
+        gamma=round(float(gamma), 6), chart=chart.name, delta_e_before=round(float(before.mean()), 3),
         delta_e_after=round(float(after.mean()), 3), grey_chroma_after=round(grey_chroma, 3),
     )
 
 
-def best_layout(values, points, base, radius):
-    """Pick the chart orientation that the clicked corners describe (the one whose fit is best)."""
+def read_well(profile: FilmProfile) -> bool:
+    """The chart behind this profile was read: after the fit its colours are close to the chart's own. A profile
+    from a chart that was not read (another chart, the wrong patches, an ordinary picture) takes the colour out
+    of every picture it is used on."""
+    return profile.delta_e_after is not None and profile.delta_e_after <= CHART_READ_LIMIT
+
+
+def chart_not_read(profile: FilmProfile) -> bool:
+    """The profile says itself that its chart was not read. False when it says nothing: a roll's saved balance
+    is made without a chart."""
+    return profile.delta_e_after is not None and not read_well(profile)
+
+
+def best_layout(values, points, base, radius, charts=CHARTS):
+    """Which chart the clicked corners belong to and which way round it lies: the reading, among every chart
+    and orientation, whose patches are closest to that chart's own colours. Returns (centres, patches, chart),
+    centres and patches in the ColorChecker's order of colours."""
     best = None
-    for centres in candidate_layouts(points):
-        patches = sample_patches(values, centres, radius)
-        rgb, _, _ = predict(patches, base, np.eye(3))
-        lab = linear_srgb_to_lab(np.clip(rgb, 1e-6, None))
-        score = float(delta_e2000(lab, reference_lab_d65(), k_l=2.0).mean())
-        if best is None or score < best[0]:
-            best = (score, centres, patches)
-    return best[1], best[2]
+    for chart in charts:
+        reference = reference_lab_d65(chart.lab_d50)
+        for centres in candidate_layouts(points, chart):
+            patches = sample_patches(values, centres, radius)
+            rgb, _, _ = predict(patches, base, np.eye(3), chart)
+            lab = linear_srgb_to_lab(np.clip(rgb, 1e-6, None))
+            score = float(delta_e2000(lab, reference, k_l=2.0).mean())
+            if best is None or score < best[0]:
+                best = (score, centres, patches, chart)
+    return best[1], best[2], best[3]

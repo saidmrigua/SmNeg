@@ -7,16 +7,36 @@ from pathlib import Path
 root = Path(SPECPATH).parent
 assets = root / "src" / "smneg" / "assets"
 icon = str(assets / ("icon.icns" if sys.platform == "darwin" else "icon.ico"))
-version = "0.2.0"
+version = "0.2.2"
 version_numbers = tuple(int(part) for part in (version.split(".") + ["0"] * 4)[:4])   # Windows file version
+
+# python-gphoto2 finds its camera drivers next to its package (gphoto2/libgphoto2/camlibs, iolibs): ship it whole.
+gphoto2_datas, gphoto2_binaries, gphoto2_hidden = [], [], []
+if sys.platform != "win32":
+    from PyInstaller.utils.hooks import collect_all
+    try:
+        gphoto2_datas, gphoto2_binaries, gphoto2_hidden = collect_all("gphoto2")
+        # the camera and port drivers are plug-ins libgphoto2 opens by name (CAMLIBS / IOLIBS): nothing imports
+        # them, so they are named here, or the built app answers "Error loading a library" to every camera
+        import gphoto2
+        drivers = Path(gphoto2.__file__).parent / "libgphoto2"
+        have = {Path(source).resolve() for source, _target in gphoto2_binaries}
+        for kind in ("camlibs", "iolibs"):
+            for plugin in sorted((drivers / kind).glob("*.so")):
+                if plugin.resolve() not in have:
+                    gphoto2_binaries.append((str(plugin), f"gphoto2/libgphoto2/{kind}"))
+    except Exception:
+        print("python-gphoto2 not installed: the app will use the gphoto2 command-line program for tethering")
 
 analysis = Analysis(
     [str(root / "packaging" / "launcher.py")],
     pathex=[str(root / "src")],
+    binaries=gphoto2_binaries,
     datas=[(str(assets), "smneg/assets")] + [
         (str(root / name), "smneg/licenses")
         for name in ("LICENSE", "NOTICE", "THIRD_PARTY_LICENSES.md")
-    ],
+    ] + gphoto2_datas,
+    hiddenimports=gphoto2_hidden + ["smneg.camera_helper"],
     excludes=["tkinter"],
 )
 pyz = PYZ(analysis.pure)

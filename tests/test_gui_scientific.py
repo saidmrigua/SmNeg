@@ -211,7 +211,7 @@ def test_camera_profile_is_used_and_saved_with_the_session(gui, tmp_path):
     before = widget.render_item(widget.items[0]).copy()
     assert widget.set_camera_profile(str(profile))
     widget.refresh_current_view()
-    assert 'Profile: z8' in widget.lbl_info.text() and widget.btn_profile.text() == 'CAMERA: z8'
+    assert 'Profile: z8' in widget.lbl_info.text() and widget.btn_profile.text() == 'z8'
     assert not np.array_equal(before, widget.render_item(widget.items[0]))
     assert session.read_project(tmp_path)['camera_profile'] == str(profile)
     widget.set_camera_profile('')
@@ -240,11 +240,77 @@ def test_film_calibration_from_a_colorchecker(gui, tmp_path, monkeypatch):
     saved = tmp_path / 'profiles' / 'Portra test.json'
     assert saved.is_file() and fp.load_film_profile(saved).delta_e_after < fp.load_film_profile(saved).delta_e_before
     widget.refresh_current_view()
-    assert 'Film: Portra test' in widget.lbl_info.text() and widget.btn_film.text() == 'FILM: Portra test'
+    assert 'Film: Portra test' in widget.lbl_info.text() and widget.btn_film.text() == 'Portra test'
     assert not np.array_equal(before, widget.render_item(item))
     assert session.read_project(tmp_path)['film_profile'] == str(saved)
     widget.set_film_profile('')
     np.testing.assert_array_equal(before, widget.render_item(item))
+
+
+def test_film_calibration_from_a_spyder_checkr(gui, tmp_path, monkeypatch):
+    """The same four clicks on Datacolor's chart: it is told from a ColorChecker and held against its own colours."""
+    from film_chart import chart_negative
+    from smneg import film_profile as fp
+    _, widget = gui
+    raw, centres, _, _ = chart_negative('Portra-like', 'LED', chart=fp.SPYDER_CHECKR)
+    widget.items = [FrameItem(0, str(tmp_path / 'chart.nef'), raw.astype(np.float32))]
+    widget.session_folder = tmp_path
+    shown = []
+    monkeypatch.setattr(window.SMnegWindow, 'film_profile_dir', staticmethod(lambda: tmp_path / 'profiles'))
+    monkeypatch.setattr(window.QInputDialog, 'getText',
+                        staticmethod(lambda parent, title, label, **k: (shown.append(label), ('Spyder test', True))[1]))
+    monkeypatch.setattr(window.QMessageBox, 'question',
+                        staticmethod(lambda *a, **k: pytest.fail('a chart that is read asks nothing')))
+    widget.start_pick('chart')
+    assert 'corner patches of the chart' in widget.statusBar().currentMessage()
+    h, w = raw.shape[:2]
+    for index in (18, 5, 0, 23):
+        x, y = centres[index]
+        widget.on_point_picked((x + 0.5) / w, (y + 0.5) / h)
+    assert shown and shown[0].startswith('Chart read: Spyder Checkr 24')
+    assert widget.film_profile.chart == 'Spyder Checkr 24' and fp.read_well(widget.film_profile)
+    assert 'Spyder Checkr 24' in widget.btn_film.toolTip()
+
+
+def test_a_chart_that_was_not_read_makes_no_profile_unless_asked_to(gui, tmp_path, monkeypatch):
+    from film_chart import chart_negative
+    from smneg import film_profile as fp
+    _, widget = gui
+    answers, asked, warned = [window.QMessageBox.StandardButton.No, window.QMessageBox.StandardButton.Yes], [], []
+    monkeypatch.setattr(window.SMnegWindow, 'film_profile_dir', staticmethod(lambda: tmp_path / 'profiles'))
+    monkeypatch.setattr(window.QInputDialog, 'getText', staticmethod(lambda *a, **k: ('Kept anyway', True)))
+    monkeypatch.setattr(window.QMessageBox, 'question',
+                        staticmethod(lambda parent, title, text, *a, **k: (asked.append(text), answers.pop(0))[1]))
+    monkeypatch.setattr(window.QMessageBox, 'warning',
+                        staticmethod(lambda parent, title, text, *a, **k: warned.append(text)))
+
+    def click(raw, centres, patches):
+        widget.items = [FrameItem(0, str(tmp_path / 'chart.nef'), raw.astype(np.float32))]
+        widget.session_folder = tmp_path
+        widget.start_pick('chart')
+        h, w = raw.shape[:2]
+        for index in patches:
+            x, y = centres[index]
+            widget.on_point_picked((x + 0.5) / w, (y + 0.5) / h)
+
+    # four inner patches instead of the corners: the fit ends on values no profile can hold, nothing is offered
+    raw, centres, _, _ = chart_negative('Portra-like', 'LED')
+    click(raw, centres, (7, 10, 16, 13))
+    assert len(warned) == 1 and 'was not read' in warned[0] and 'No film profile was made' in warned[0]
+    assert 'Spyder Checkr 24' in warned[0] and not asked
+    assert widget.film_profile is None and not (tmp_path / 'profiles').exists()
+    assert 'not read' in widget.statusBar().currentMessage() and widget.btn_film.text() == 'Auto'
+
+    # a chart SMneg does not know (here: Datacolor's, with only the ColorChecker to read it as): a question, No first
+    whole = fp.best_layout
+    monkeypatch.setattr(fp, 'best_layout', lambda *a, **k: whole(*a, charts=(fp.COLORCHECKER,), **k))
+    raw, centres, _, _ = chart_negative('Portra-like', 'LED', chart=fp.SPYDER_CHECKR)
+    click(raw, centres, (0, 5, 23, 18))
+    assert len(asked) == 1 and 'Keep it anyway?' in asked[0] and len(warned) == 1
+    assert widget.film_profile is None and not (tmp_path / 'profiles').exists()
+    click(raw, centres, (0, 5, 23, 18))                 # the same clicks, and this time a yes
+    assert len(asked) == 2 and widget.film_profile is not None
+    assert (tmp_path / 'profiles' / 'Kept anyway.json').is_file() and not fp.read_well(widget.film_profile)
 
 
 def test_auto_print_switch(gui, tmp_path):
@@ -258,7 +324,7 @@ def test_auto_print_switch(gui, tmp_path):
     printed = widget.render_item(item).copy()
     widget.toggle_auto_print()
     assert not item.auto_print and 'Flat master' in widget.lbl_info.text()
-    assert widget.btn_auto_print.text() == 'FLAT MASTER [L]'
+    assert widget.btn_auto_print.text() == 'Auto Print' and not widget.btn_auto_print.isChecked()
     assert not np.array_equal(printed, widget.render_item(item))
     widget.undo()
     assert item.auto_print
@@ -429,3 +495,207 @@ def test_paste_prints_the_frame_like_the_copied_one(gui, tmp_path, monkeypatch):
     np.testing.assert_array_equal(before, widget.render_item(target))
     with pytest.raises(ValueError):
         session.validate_session({'frames': [{'path': 'x', 'print_lock': {'anchor': 'a'}}]})
+
+
+def test_a_film_profile_whose_chart_was_not_read_is_asked_about(gui, tmp_path, monkeypatch):
+    """A profile kept from a chart that was not read (error 22 on its own chart) loaded without a word, and took
+    the colour out of the roll."""
+    from smneg import film_profile as fp
+    app, widget = gui
+    widget.items = _roll(tmp_path)
+    widget.engine = 'scientific'
+    values = dict(matrix=np.eye(3).tolist(), slopes=[1.0, 1.0, 1.0], gamma=0.55)
+    bad = fp.FilmProfile(name='Unread chart', delta_e_after=22.466, **values).save(tmp_path / 'bad.json')
+    good = fp.FilmProfile(name='Read chart', delta_e_after=3.9, **values).save(tmp_path / 'good.json')
+    balance = fp.FilmProfile(name='Roll balance', chart='roll balance', **values).save(tmp_path / 'balance.json')
+    asked = []
+    answer = [window.QMessageBox.StandardButton.No]
+    monkeypatch.setattr(window.QMessageBox, 'question',
+                        staticmethod(lambda parent, title, text, *rest: (asked.append(text), answer[0])[1]))
+    assert widget.set_film_profile(str(good)) and widget.set_film_profile(str(balance)) and not asked
+    assert widget.set_film_profile(str(bad)) is False                # No: the profile in use stays
+    assert widget.film_profile.name == 'Roll balance'
+    assert len(asked) == 1 and 'was not read' in asked[0] and '22.5' in asked[0]
+    answer[0] = window.QMessageBox.StandardButton.Yes
+    assert widget.set_film_profile(str(bad)) and widget.film_profile.name == 'Unread chart' and len(asked) == 2
+    widget.set_film_profile('')
+
+
+def test_a_reopened_project_says_that_its_film_profile_chart_was_not_read(gui, tmp_path, monkeypatch):
+    from smneg import film_profile as fp
+    app, widget = gui
+    widget.items = _roll(tmp_path)
+    widget.engine = 'scientific'
+    bad = fp.FilmProfile(name='Unread chart', matrix=np.eye(3).tolist(), slopes=[1.0, 1.0, 1.0], gamma=0.55,
+                         delta_e_after=22.466).save(tmp_path / 'bad.json')
+    monkeypatch.setattr(window.QMessageBox, 'question', staticmethod(lambda *a, **k: pytest.fail('asked nothing')))
+    assert widget.set_film_profile(str(bad), quiet=True) and widget.film_profile is not None    # as a project is opened
+    widget.roll(0)
+    app.processEvents()
+    assert 'Unread chart' in widget.statusBar().currentMessage()
+    assert 'was not read' in widget.statusBar().currentMessage()
+    widget.set_film_profile('', quiet=True)
+
+
+def test_a_new_project_does_not_take_the_film_profile_of_the_one_before(gui, tmp_path, monkeypatch):
+    from smneg import film_profile as fp
+    _, widget = gui
+    saved = fp.FilmProfile(name='Portra chart', matrix=np.eye(3).tolist(), slopes=[1.1, 1.0, 0.9], gamma=0.55).save(tmp_path / 'portra.json')
+    assert widget.set_film_profile(str(saved)) and widget.film_profile is not None
+    monkeypatch.setattr(window.SessionInfoDialog, 'exec',
+                        lambda self: (self.edits['shoot_title'].setText('Another film'), True)[1])
+    parent = tmp_path / 'projects'
+    parent.mkdir()
+    monkeypatch.setattr(window.QFileDialog, 'getExistingDirectory', staticmethod(lambda *a, **k: str(parent)))
+    widget.new_session()
+    assert widget.session_folder is not None and widget.session_folder.parent == parent.resolve()
+    assert widget.film_profile is None and widget.btn_film.text() == 'Auto'
+    assert session.read_project(widget.session_folder)['film_profile'] == ''
+
+
+def test_the_lut_field_is_faint_on_a_frame_that_is_not_cineon(gui, tmp_path):
+    """The LUT belongs to the Cineon profile; shown like a live setting beside Print, it read as applied."""
+    from smneg import cineon
+    _, widget = gui
+    widget.items = _roll(tmp_path)
+    widget.current_idx = 0
+    widget.sync_tone_profile()
+    assert '#6B757B' in widget.btn_lut.styleSheet() and 'Not in use on this frame' in widget.btn_lut.toolTip()
+    widget.items[0].tone_profile = cineon.NAME
+    widget.sync_tone_profile()
+    assert '#6B757B' not in widget.btn_lut.styleSheet() and 'Not in use' not in widget.btn_lut.toolTip()
+    assert widget.btn_lut.isEnabled()                       # it can still be chosen ahead of the profile
+
+
+def test_an_engine_change_reads_the_frames_on_the_worker_threads(gui, tmp_path, monkeypatch):
+    import threading
+    _, widget = gui
+    widget.items = _roll(tmp_path, 6)
+    widget.engine = 'scientific'
+    names = set()
+
+    def load(path, flat_field=None):
+        names.add(threading.current_thread().name)
+        return np.full((30, 40, 3), 0.3, np.float32), None
+    monkeypatch.setattr(widget, 'load_preview', load)
+    assert widget.reload_previews()
+    assert names and all(name.startswith('smneg-restore') for name in names)
+    assert all(float(item.base_positive[0, 0, 0]) == pytest.approx(0.3) for item in widget.items)
+    monkeypatch.setattr(widget, 'load_preview', lambda path, flat_field=None: (None, None))
+    monkeypatch.setattr(window.QMessageBox, 'warning', staticmethod(lambda *a, **k: None))
+    assert widget.reload_previews() is False                 # a frame that cannot be read: nothing is replaced
+    assert all(float(item.base_positive[0, 0, 0]) == pytest.approx(0.3) for item in widget.items)
+
+
+def test_contact_sheet_of_the_roll_is_saved_from_the_window(gui, tmp_path, monkeypatch):
+    from smneg import contact_sheet_dialog
+    private = lambda: QSettings(str(tmp_path / 'settings.ini'), QSettings.Format.IniFormat)
+    monkeypatch.setattr(contact_sheet_dialog, 'app_settings', private)
+    _, widget = gui
+    widget.items = _roll(tmp_path, 5)
+    widget.items[1].is_passed = True
+    widget.session_info = {'shoot_title': 'Trip', 'film': 'Kodak ColorPlus 200'}
+    seen = {}
+
+    def use(dialog):
+        seen.update(title=dialog.title.text(), subtitle=dialog.subtitle.text(), summary=dialog.summary.text())
+        dialog.file_format.setCurrentIndex(dialog.file_format.findData('.jpg'))
+        dialog.columns.setValue(3)
+        dialog.accept()
+        return True
+    monkeypatch.setattr(contact_sheet_dialog.ContactSheetDialog, 'exec', use)
+    target = tmp_path / 'out' / 'sheet.jpg'
+    monkeypatch.setattr(window.QFileDialog, 'getSaveFileName', staticmethod(lambda *a, **k: (str(target), '')))
+    widget.export_contact_sheet()
+    assert seen['title'] == 'Trip' and seen['subtitle'] == 'Kodak ColorPlus 200' and seen['summary'].startswith('4 frames')
+    assert target.is_file() and 'Contact sheet: 4 frames on 1 page' in widget.statusBar().currentMessage()
+
+
+def test_black_pick_makes_the_clicked_shadow_a_neutral_black(gui, tmp_path):
+    """G on the darkest thing of the picture: it prints black in the three channels, white stays, and the pick
+    is undone and removed."""
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).parent / 'audit'))
+    from audit_color import LIGHTS, STOCKS, expose, scene
+    _, widget = gui
+    refl, boxes, rebate = scene('cool', np.random.default_rng(2), 300, 450, small_wedge=True)
+    raw = expose(refl, rebate, STOCKS['Portra-like'], LIGHTS['LED'])
+    item = FrameItem(0, 'cool.tif', raw, yellow=-8)               # shadows with a tint
+    widget.items = [item]
+    widget.switch_to_large_view(0)
+    plain = widget.render_item(item).astype(float)
+    patches = [plain[a:b, c:d].reshape(-1, 3).mean(0) for a, b, c, d in boxes]
+    usable = [i for i, patch in enumerate(patches) if 8 < patch.max() < 120]
+    darkest = min(usable, key=lambda i: patches[i].sum())
+    a, b, c, d = boxes[darkest]
+    widget.pick_kind = 'black'
+    widget.on_point_picked((c + d) / 2 / 450, (a + b) / 2 / 300)
+    assert item.black is not None
+    after = widget.render_item(item).astype(float)
+    assert after[a:b, c:d].reshape(-1, 3).mean(0).max() < 4          # black, in every channel
+    assert after.max() >= plain.max() - 1                            # white is where it was
+    widget.clear_black_pick()
+    assert item.black is None
+    widget.undo()
+    assert item.black is not None
+    widget.undo()
+    assert item.black is None
+    # a bright point is not a black
+    brightest = max(range(len(boxes)), key=lambda i: patches[i].sum())
+    a, b, c, d = boxes[brightest]
+    widget.pick_kind = 'black'
+    widget.on_point_picked((c + d) / 2 / 450, (a + b) / 2 / 300)
+    assert item.black is None
+
+
+def roll_of_scans(count=3):
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).parent / 'audit'))
+    from audit_color import LIGHTS, STOCKS, expose, scene
+    frames = []
+    for index in range(count):
+        refl, _boxes, rebate = scene('cool', np.random.default_rng(index), 300, 450, small_wedge=True)
+        frames.append(FrameItem(index, f'frame{index}.tif', expose(refl, rebate, STOCKS['Portra-like'], LIGHTS['LED'])))
+    return frames
+
+
+def test_the_black_point_of_a_frame_goes_to_its_whole_roll_and_back(gui):
+    _, widget = gui
+    frames = roll_of_scans(4)
+    frames[3].roll = 1                                       # another roll: not touched
+    widget.items = frames
+    widget.switch_to_large_view(0)
+    frames[0].black = [0.10, 0.10, 0.15]
+    widget.black_to_roll()
+    assert [item.black for item in frames] == [[0.10, 0.10, 0.15]] * 3 + [None]
+    widget.undo()                                            # one step for the whole roll
+    assert [item.black for item in frames] == [[0.10, 0.10, 0.15], None, None, None]
+    # from a frame without one: the roll's are removed
+    widget.black_to_roll()
+    frames[0].black = None
+    widget.black_to_roll()
+    assert all(item.black is None for item in frames)
+
+
+def test_auto_crop_crops_the_frames_without_a_crop_in_one_undo_step(gui):
+    from smneg import auto_crop
+    _, widget = gui
+    frames = roll_of_scans(3)
+    frames[1].manual_crop = [0.1, 0.1, 0.9, 0.9]             # cropped by hand: kept
+    widget.items = frames
+    widget.switch_to_large_view(0)
+    found = {id(frames[0].base_positive): (0.2, 0.25, 0.8, 0.75)}        # the picture is found on the first only
+    original = auto_crop.find_picture
+    auto_crop.find_picture = lambda values, base: found.get(id(values))
+    try:
+        widget.auto_crop_frames()
+    finally:
+        auto_crop.find_picture = original
+    assert frames[0].manual_crop == [0.2, 0.25, 0.8, 0.75]
+    assert frames[1].manual_crop == [0.1, 0.1, 0.9, 0.9] and frames[2].manual_crop is None
+    assert "1 frame cropped" in widget.statusBar().currentMessage()
+    assert "1 left whole" in widget.statusBar().currentMessage() and "1 already cropped" in widget.statusBar().currentMessage()
+    widget.undo()
+    assert frames[0].manual_crop is None

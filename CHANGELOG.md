@@ -4,10 +4,82 @@ All notable changes are listed here. Format based on [Keep a Changelog](https://
 versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+
 ### Planned
 - Split `window.py` into smaller modules (needs GUI testing).
 - Code signing / notarization of the macOS app and signing of the Windows app.
 - Real-hardware testing on Windows.
+
+## [0.2.2] - 2026-12-31
+Shooting the roll from SMneg: projects, a Camera window with direct tethering, and a faster, more careful print.
+(0.2.1 was not published: everything since 0.2.0 is listed here.)
+
+### Added
+**Camera**
+- **Camera window** (`Camera`, ⇧⌘K): direct tethering through gPhoto2 (Nikon, Fujifilm, Canon, Sony …; the library
+  comes with the macOS app): connect, ISO, shutter, aperture, quality, white balance, live view, and SHOOT (Space)
+  straight into the project, with numbered names after the project's.
+- **Nikon SDK driver** (optional, macOS, Z bodies): a small native helper you build from Nikon's own download
+  (`native/nikon-helper`). Nikon's files are not part of SMneg.
+- **All settings…**: every setting the camera offers, with search. **Saved setups**: the camera's settings under a name.
+- **Watch**: shots taken with the camera's own shutter or a cable release come into the project.
+- **Positive live view**: the negative shown inverted while you frame and focus; after the first shot it is drawn by the
+  editor's own engine, with the roll's film base, colour and tone profile.
+- Live view tools: focus peaking, click to focus, AF and focus steps, magnify, grid and rulers, rotation, camera info.
+- **Frame**: finds the film frame in the live view and shows its tilt and its distance from the centre.
+- **Level**: is the camera square to the film? Read off the holder's opening, to a few hundredths of a degree.
+- **Auto exposure**: test RAWs find the shutter speed that puts the clearest film at 70 % of the sensor's range. ISO and
+  aperture stay yours.
+- **Shoot flat field** and **Pick film base** (a click or a box on the live view).
+- **Camera log** (`~/Library/Logs/SMneg/camera.log`; a click on the status line opens it).
+- **⌘↩** shoots from anywhere in SMneg (the connected camera, or NX Tether).
+
+**Projects**
+- **Projects** (⇧⌘O): a library of every roll with its cover, title, film, date and frame count; search and sort.
+- **Several rolls in one project**, each with its own film base and colour.
+- **Backups**: a copy of the project file every ten minutes of work, and before a save that would drop many frames.
+- Projects open in seconds: decoded previews are kept in the project (`.smneg/previews`; the folder can be deleted).
+
+**Picture**
+- **Print tone profile**: a printing paper's characteristic curve, with the RA-4 paper's own primaries.
+- **Shadows, highlights and a free tone curve** (`U`), **colour by tone range**, and **skin protection**.
+- **Cineon tone profile with a 3D LUT** of your choice; the **Warm Print** look comes with SMneg.
+- **Black Pick** (`G`; `⌘G` for the whole roll) and **Area Pick** (`I`: exposure and contrast read from a part).
+- **Auto Crop** (`C` this frame, `⇧C` or `⇧K` every frame), **Crop on import** and **Auto Rotate** (`J`). `C` took 5 % off each
+  side before; it finds the picture now (the Classic engine still trims). Pictures that are dark along their edges are found too.
+  A frame that cannot be told for sure is left whole.
+- **Previews, 100 % zoom and export on the GPU** (Scientific engine); the CPU stays the reference and the fallback.
+- **Film calibration reads a Spyder Checkr 24 too**, and says when a chart was not read.
+
+**Output**
+- **Export colour space**: sRGB, Display P3 or Rec. 2020, with the matching ICC profile.
+- **Contact sheet** (⇧⌘E): the roll on a page as PDF, JPEG or PNG. **Export This Frame**: one picture alone.
+- **Updates**: SMneg asks GitHub once at start which release is the latest; nothing is installed without your yes.
+
+### Changed
+- The main window's bars were rebuilt: a header, the keys and a set-up bar that wrap on a narrow window.
+- **Flat field**: the light is fitted as a smooth surface, so dust and the holder's edge do not print into the pictures.
+  Changing it no longer freezes the window, and the film bases are measured again through it.
+- Changing the engine reads several frames at a time.
+- A film profile no longer follows you into a new project.
+- SMneg saves the project when it is stopped from outside (SIGTERM, Ctrl-C).
+- The macOS app is built for macOS 14 and newer (its camera library needs it).
+
+### Good to know
+- The Camera window was developed on a Nikon Z 8, mostly with the Nikon SDK driver. Through gPhoto2, what a camera can do
+  depends on gPhoto2's support for it. Reports are welcome, with the camera log.
+- On Windows the Camera window needs the `gphoto2` program and has not been tried on real hardware.
+
+### Fixed
+- Flat field: a reference shot through the empty film holder was refused ("too uneven or partially obstructed"). Only
+  the holder's window is read now; a hand or a card across the light is still refused.
+- Film profile: a profile kept from a chart that was not read took the colour out of the roll without a word. SMneg
+  asks before using one, and says it when a project is reopened with one.
+- Auto print: the film base prints black in every channel (the rebate could come out dark blue).
+- A roll's film base is never measured again on a picture when the flat field changes.
+- Original (`O`): the whole picture is shown (it was cut on the right).
+- A frame whose file is there but cannot be read by this version stays in the session, with its settings. It was left out
+  at the next save.
 
 ## [0.2.0] - 2026-11-11
 Answer to the community's IT8 test of 0.1.0 (see `AUDIT_REPORT.md`): a new, measured inversion engine.
@@ -113,5 +185,7 @@ First public release. SMneg is the open-source version of an existing in-house f
 ### Unchanged
 - The negative inversion algorithm (`load_negative_base`) is identical to the original.
 
-[Unreleased]: https://github.com/saidmrigua/SmNeg/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/saidmrigua/SmNeg/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/saidmrigua/SmNeg/releases/tag/v0.2.2
+[0.2.0]: https://github.com/saidmrigua/SmNeg/releases/tag/v0.2.0
 [0.1.0]: https://github.com/saidmrigua/SmNeg/releases/tag/v0.1.0

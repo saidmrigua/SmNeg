@@ -16,7 +16,9 @@ class ZoomDialog(QDialog):
         pixmap.setDevicePixelRatio(parent.devicePixelRatioF())
         label = QLabel()
         label.setPixmap(pixmap)
-        label.adjustSize()
+        # The picture's own size. adjustSize() would stop a label that has no parent yet at two thirds of the
+        # screen, and the rest of the picture could not be scrolled to.
+        label.resize(pixmap.deviceIndependentSize().toSize())
         self.scroll = QScrollArea()
         self.scroll.setWidget(label)
         layout = QVBoxLayout(self)

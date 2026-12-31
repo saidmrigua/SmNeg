@@ -39,10 +39,12 @@ golden file deliberately. Refactors must be bit-identical.
 | `test_session_validation.py` | rejects valid JSON with a wrong structure |
 | `test_versions.py` | version numbers agree across files |
 | `test_hot_folder.py` | hot folder watching |
+| `test_camera_log.py` | the camera log: dated lines, repeats, a full file, what the camera client writes into it |
 
-The interface itself (`window.py`, `views.py`, dialogs, the export loop) has no automated GUI tests; the release workflow
-only starts each built app offscreen as a smoke test.
-Check it by hand with a real RAW
+The interface is driven offscreen by `test_gui_workflow.py`, `test_gui_scientific.py` and `test_gui_projects_tether.py`
+(the real window with private settings and a simulated camera); the Projects, crop and zoom dialogs are still thin
+there, and the release workflow starts each built app offscreen as a smoke test.
+Check the rest by hand with a real RAW
 folder before a release: grid, enlarged view, zoom, crop, undo, PASS, export JPEG and TIFF, session information.
 
 ## Code style
@@ -51,7 +53,8 @@ folder before a release: grid, enlarged view, zoom, crop, undo, PASS, export JPE
   contribution).
 - `pyflakes` must be clean. Keep functions small; `window.py` is too large and is a good target for splitting
   (needs GUI testing, see the [changelog](../CHANGELOG.md)).
-- No network calls, no telemetry, no secrets.
+- No telemetry, no secrets. The network is used by one feature only: the check for a new release
+  (`updater.py`, one request to GitHub, switchable).
 
 ## Adding something
 - **Keyboard shortcut**: add it in `window.py` and in the list in `help.py`; update `docs/shortcuts.md` to match.

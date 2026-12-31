@@ -1,0 +1,657 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>دليل SMneg العربي</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+Arabic:wght@400;600;700&family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+/* The SMneg guide's own template (the PDF guide and the site): one dark world, warm text, the orange accent,
+   mono kickers with a dot, keys in small boxes. A sticky list of chapters beside one text column. */
+:root { --bg: #0c0c0c; --bg2: #121212; --line: #262626; --line2: #333333; --fg: #f2efe9; --fg2: #c9c4bb; --fg3: #8d887f;
+  --accent: #e3974a; --cy: #36c5d8; --r: 14px; color-scheme: dark;
+  --latin: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --arabic: "SF Arabic", "Geeza Pro", "IBM Plex Sans Arabic", Inter, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, Menlo, monospace; }
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; background: var(--bg); }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+body { margin: 0; background: var(--bg); color: var(--fg2); font: 400 17px/1.85 var(--arabic); }
+b, strong { color: var(--fg); font-weight: 600; }
+a { color: var(--accent); }
+.wrap { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 44px; max-width: 1180px; margin: 0 auto; padding: 0 20px 80px; }
+nav { position: sticky; top: 0; align-self: start; max-height: 100vh; overflow-y: auto; padding: 28px 0; font-size: 14.5px; line-height: 1.5; }
+nav .brand { display: flex; align-items: center; gap: 10px; font: 700 20px var(--latin); letter-spacing: -.02em; color: var(--fg); margin-bottom: 16px; direction: ltr; justify-content: flex-end; }
+nav .brand img { width: 28px; height: 28px; border-radius: 7px; }
+nav ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 1px; counter-reset: ch; }
+nav li { counter-increment: ch; }
+nav a { display: flex; gap: 9px; padding: 5px 8px; border-radius: 6px; color: var(--fg2); text-decoration: none; }
+nav a::before { content: counter(ch, decimal-leading-zero); font: 500 11.5px var(--mono); color: var(--accent); padding-top: 3px; }
+nav a:hover, nav a:focus-visible { background: var(--bg2); color: var(--fg); outline: none; }
+main { min-width: 0; }
+.mono { font-family: var(--mono); letter-spacing: .12em; text-transform: uppercase; }
+.kicker { font-size: 11.5px; color: var(--fg2); display: flex; align-items: center; gap: 9px; margin: 0 0 10px; direction: ltr; justify-content: flex-end; }
+.kicker i { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px rgba(227,151,74,.18); flex: none; }
+h1, h2 { font-weight: 700; line-height: 1.35; color: var(--fg); margin: 0; text-wrap: balance; }
+.cover { padding: 44px 0 30px; background: radial-gradient(120% 60% at 80% 0%, #1f1810 0%, var(--bg) 60%); }
+.brandrow { display: flex; align-items: center; gap: 10px; direction: ltr; justify-content: flex-end; }
+.brandrow img { width: 32px; height: 32px; border-radius: 7px; }
+.brandrow b { font: 700 21px var(--latin); letter-spacing: -.02em; }
+.brandrow span { font: 400 12px var(--mono); color: var(--fg3); letter-spacing: .12em; }
+.cover .kicker { margin: 34px 0 14px; }
+h1 { font-size: clamp(38px, 6vw, 58px); }
+.cover .lead { font-size: 19px; line-height: 1.8; color: var(--fg2); margin: 16px 0 0; max-width: 34em; }
+.cover .photo { margin-top: 30px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.cover .photo div { aspect-ratio: 4 / 5; border-radius: var(--r); border: 1px solid var(--line); background-size: cover; background-position: center; }
+.cover .fine { color: var(--fg3); font-size: 14.5px; margin: 18px 0 0; max-width: 46em; }
+section { padding-top: 54px; }
+h2 { font-size: 30px; padding-bottom: 12px; margin-bottom: 14px; border-bottom: 1px solid var(--line); }
+h3 { font-size: 19px; font-weight: 700; color: var(--fg); margin: 30px 0 4px; text-wrap: balance; }
+p, li { max-width: 68ch; }
+p { margin: 0 0 10px; }
+ul, ol { padding-inline-start: 22px; margin: 0 0 10px; }
+li { margin-bottom: 6px; }
+li::marker { color: var(--accent); font-weight: 600; }
+.lead { font-size: 18.5px; color: var(--fg2); }
+.k, code { direction: ltr; unicode-bidi: isolate; display: inline-block; font: 500 .76em/1.5 var(--mono); background: #161616; border: 1px solid var(--line2);
+  border-radius: 5px; padding: 0 5px; white-space: nowrap; color: var(--fg); }
+code { white-space: normal; overflow-wrap: anywhere; display: inline; }
+h2 .k { font-size: .62em; vertical-align: 3px; }
+figure { margin: 20px 0 0; }
+figure img { display: block; width: 100%; height: auto; border-radius: var(--r); border: 1px solid var(--line); }
+figcaption { font-size: 14px; color: var(--fg3); margin-top: 8px; line-height: 1.6; max-width: 68ch; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.note { background: var(--bg2); border: 1px solid var(--line); border-inline-start: 2px solid var(--accent); padding: 12px 16px; border-radius: 8px;
+  color: var(--fg2); font-size: .95em; margin: 16px 0; max-width: 72ch; }
+.note.care { border-inline-start-color: var(--cy); }
+.note b:first-child { display: block; margin-bottom: 2px; }
+.note ul { margin-bottom: 4px; }
+.scroll { overflow-x: auto; margin: 14px 0; }
+table { border-collapse: collapse; width: 100%; min-width: 520px; font-size: .95em; line-height: 1.65; }
+th, td { text-align: start; vertical-align: top; padding: 8px 0 8px 14px; border-bottom: 1px solid var(--line); }
+th { font: 500 11.5px var(--mono); letter-spacing: .06em; color: var(--fg3); }
+th:lang(ar), th { font-family: var(--arabic); font-size: 13.5px; letter-spacing: 0; font-weight: 600; }
+td:first-child { white-space: nowrap; color: var(--fg); }
+.flow { display: grid; grid-template-columns: repeat(6, 1fr); gap: 9px; margin: 18px 0 20px; }
+.flow div { background: var(--bg2); border: 1px solid var(--line); color: var(--fg); border-radius: 10px; padding: 12px 6px; text-align: center;
+  font: 400 13px/1.45 var(--latin); }
+.flow b { display: block; color: var(--accent); font: 500 14px var(--mono); margin-bottom: 4px; }
+.flow i { font-style: normal; font-family: var(--arabic); color: var(--fg3); font-size: 13.5px; }
+.steps { counter-reset: s; list-style: none; padding: 0; display: grid; gap: 9px; }
+.steps > li { counter-increment: s; background: var(--bg2); border: 1px solid var(--line); border-radius: 10px; padding: 12px 16px; display: grid;
+  grid-template-columns: 30px 1fr; gap: 12px; max-width: 72ch; margin: 0; }
+.steps > li::before { content: counter(s); font: 500 17px var(--mono); color: var(--accent); }
+.steps b { display: block; }
+.say { background: var(--bg2); border: 1px solid var(--line); border-inline-start: 2px solid var(--accent); border-radius: 8px; padding: 16px 20px;
+  margin: 14px 0; max-width: 70ch; font-size: 18px; color: var(--fg); }
+footer { margin-top: 56px; padding-top: 18px; border-top: 1px solid var(--line); color: var(--fg3); font-size: 14px; }
+@media (max-width: 860px) {
+  .wrap { grid-template-columns: 1fr; gap: 0; padding: 0 16px 60px; }
+  nav { position: static; max-height: none; padding: 20px 0 0; }
+  nav ol { grid-template-columns: 1fr 1fr; }
+  .pair { grid-template-columns: 1fr; }
+  .flow { grid-template-columns: repeat(3, 1fr); }
+  body { font-size: 16.5px; }
+}
+@media print { nav { display: none; } .wrap { display: block; max-width: none; padding: 0 12mm; } section { break-inside: auto; }
+  figure, .note, tr, .steps > li, .flow { break-inside: avoid; } h2, h3, .kicker { break-after: avoid; } html { print-color-adjust: exact; -webkit-print-color-adjust: exact; } }
+@page { size: A4; margin: 12mm 0; }
+</style>
+</head>
+<body>
+<div class="wrap">
+<nav aria-label="فصول الدليل">
+  <span class="brand"><img src="img/icon.png" alt="">SMneg</span>
+  <ol>
+    <li><a href="#what">ما هو SMneg</a></li>
+    <li><a href="#idea">كيف يصير النيجاتيف صورة</a></li>
+    <li><a href="#setup">التجهيز قبل المسح</a></li>
+    <li><a href="#install">التثبيت</a></li>
+    <li><a href="#tour">جولة في الواجهة</a></li>
+    <li><a href="#flow">سير العمل</a></li>
+    <li><a href="#colour">تصحيح اللون</a></li>
+    <li><a href="#tone">الكثافة والدرجات</a></li>
+    <li><a href="#frame">الإطار والقص</a></li>
+    <li><a href="#roll">العمل على الرول كله</a></li>
+    <li><a href="#engines">المحرّكان</a></li>
+    <li><a href="#base">قاعدة الفيلم</a></li>
+    <li><a href="#calib">المعايرة</a></li>
+    <li><a href="#projects">المشاريع</a></li>
+    <li><a href="#camera">التصوير من التطبيق</a></li>
+    <li><a href="#export">التصدير</a></li>
+    <li><a href="#privacy">الخصوصية والتحديثات</a></li>
+    <li><a href="#keys">كل الاختصارات</a></li>
+    <li><a href="#fix">حل المشاكل</a></li>
+    <li><a href="#explain">كيف تشرحه للناس</a></li>
+    <li><a href="#words">المصطلحات</a></li>
+  </ol>
+</nav>
+<main>
+<div class="cover">
+  <div class="brandrow"><img src="img/icon.png" alt=""><b>SMneg</b><span>0.2.2</span></div>
+  <p class="kicker mono"><i></i>Free &amp; open source · v0.2.2 · SMneg = Said Mrigua Negative</p>
+  <h1>من النيجاتيف<br>إلى الصورة.</h1>
+  <p class="lead">الدليل العربي الكامل: كل زر، كل اختصار، وما يحدث خلفه، من النيجاتيف على طاولة الضوء إلى الملف النهائي.</p>
+  <div class="photo"><div style="background-image:url(img/cover1.jpg)"></div><div style="background-image:url(img/cover2.jpg)"></div><div style="background-image:url(img/cover3.jpg)"></div></div>
+  <p class="fine">كُتب من قراءة شيفرة التطبيق ووثائقه كما هي يوم 31 ديسمبر 2026، الإصدار 0.2.2.</p>
+</div>
+
+<section id="what">
+<p class="kicker mono"><i></i>01 · Built for camera scanning</p>
+<h2>ما هو SMneg</h2>
+<p class="lead">تطبيق مجاني ومفتوح المصدر يحوّل صور النيجاتيف التي تلتقطها بكاميرا رقمية إلى صور موجبة، ويتركك تصحّح اللون كما يفعل مختبر الطباعة.</p>
+<p>تضع الفيلم على مصدر ضوء، تصوّره بالكاميرا بصيغة <span class="k b">RAW</span>، ثم يقوم SMneg بثلاثة أشياء: يقلب النيجاتيف إلى موجب، يزيل القناع البرتقالي للفيلم الملوّن، ويعطيك مفاتيح بسيطة لضبط اللون والكثافة إطاراً إطاراً أو للرول كله.</p>
+<div class="scroll"><table>
+<tr><th>الجانب</th><th>ما يقدّمه</th></tr>
+<tr><td>الدخل</td><td>ملفات <span class="k b">RAW</span> من نيكون، فوجي، كانون، سوني، <span class="k b">DNG</span> وكل ما تقرؤه مكتبة <span class="k b">LibRaw</span>، وكذلك <span class="k b">TIFF</span> 16 بت و<span class="k b">JPEG</span> و<span class="k b">PNG</span>.</td></tr>
+<tr><td>اللون</td><td>«أضواء الطابعة»: سماوي، أرجواني، أصفر، وكثافة. مفتاح لكل خطوة.</td></tr>
+<tr><td>الرول</td><td>استيراد تلقائي أثناء التصوير، نسخ ولصق الإعدادات، قص وتدوير، تراجع عن كل تغيير.</td></tr>
+<tr><td>الخرج</td><td><span class="k b">JPEG</span> أو <span class="k b">TIFF</span> 16 بت بالدقة الكاملة، في <span class="k b">sRGB</span> أو <span class="k b">Display P3</span> أو <span class="k b">Rec. 2020</span>، مع بيانات الجلسة داخل الملف.</td></tr>
+<tr><td>التصوير</td><td>التحكم بالكاميرا مباشرة من التطبيق، ومعاينة حية موجبة.</td></tr>
+<tr><td>الأنظمة</td><td>macOS على معالجات Apple Silicon (مستعمل يومياً)، وWindows 64 بت (متوقَّع أن يعمل، لم يُجرَّب على جهاز حقيقي).</td></tr>
+<tr><td>الرخصة</td><td>الشيفرة برخصة <span class="k b">Apache 2.0</span>. الصور والمواد التعليمية المرفقة محفوظة الحقوق لصاحبها.</td></tr>
+</table></div>
+<div class="note"><b>لمن هو؟</b>للمصوّر الذي يمسح أفلامه بالكاميرا ويريد نتيجة طبيعية ومحايدة، لا «تحسيناً تلقائياً» يغيّر الصورة. من استعمل وحدات التحكم في ماسحات المختبرات سيجد الأسلوب مألوفاً. التطبيق مشروع مستقل، لا علاقة له بـ FUJIFILM ولا Nikon.</div>
+</section>
+
+<section id="idea">
+<p class="kicker mono"><i></i>02 · From negative to picture</p>
+<h2>كيف يصير النيجاتيف صورة</h2>
+<p class="lead">الفكرة كلها في جملة: التطبيق يقيس كمية الصبغة في الفيلم فوق «قاعدته»، ثم يطبع هذه الكمية على ورق افتراضي.</p>
+<div class="pair">
+<figure><img src="img/pair-negative.jpg" alt="صورة سالبة لشقائق نعمان في حقل قمح كما التقطتها الكاميرا، بلون برتقالي غالب"><figcaption>النيجاتيف كما تراه الكاميرا: الألوان معكوسة ويغطيها القناع البرتقالي.</figcaption></figure>
+<figure><img src="img/pair-positive.jpg" alt="الصورة نفسها بعد التحويل: شقائق نعمان حمراء بين سنابل القمح"><figcaption>النتيجة في SMneg بألوانها الافتراضية، دون أي تعديل يدوي للألوان.</figcaption></figure>
+</div>
+<div class="flow">
+<div><b>1</b><span>RAW file<br><i>الملف الخام</i></span></div>
+<div><b>2</b><span>Film base<br><i>قاعدة الفيلم</i></span></div>
+<div><b>3</b><span>Density<br><i>الكثافة فوق القاعدة</i></span></div>
+<div><b>4</b><span>Roll balance<br><i>توازن الرول</i></span></div>
+<div><b>5</b><span>Print<br><i>الطباعة</i></span></div>
+<div><b>6</b><span>Export<br><i>الملف النهائي</i></span></div>
+</div>
+<ol>
+<li><b>القراءة.</b> يُقرأ ملف <span class="k b">RAW</span> كقيم خطّية 16 بت، بلا توازن أبيض ولا سطوع تلقائي. هكذا يبقى القناع البرتقالي كما هو في الفيلم، ويعمل الحساب على قيم الحسّاس الحقيقية.</li>
+<li><b>قاعدة الفيلم.</b> هي لون الفيلم الصافي غير المعرَّض (الحافة بين الإطارات، أو بداية الرول). هي المرجع الذي يُقاس منه كل شيء.</li>
+<li><b>الكثافة.</b> لكل قناة لونية: <code>D = −log10(القيمة ÷ القاعدة)</code>. بهذه القسمة يزول القناع البرتقالي تماماً، مهما كان لون الضوء أو تعريض المسح.</li>
+<li><b>توازن الرول.</b> طبقات الفيلم الثلاث لها تباينات مختلفة كما تراها الكاميرا. نسبتها خاصية للفيلم والضوء والكاميرا معاً، فتُقدَّر من الرول كله لا من إطار واحد.</li>
+<li><b>الطباعة.</b> تتحول الكثافة إلى تعريض المشهد (بقسمتها على 0.6، وهو التباين المعتاد لأفلام <span class="k b">C-41</span>)، ثم تُضبط الإضاءة والتباين لكل إطار، وتُطبَّق مفاتيحك.</li>
+<li><b>الخرج.</b> تُرمَّز الصورة في فضاء الألوان المختار ويُكتب ملف <span class="k b">ICC</span> داخلها.</li>
+</ol>
+<div class="note"><b>لماذا القاعدة مهمة إلى هذا الحد؟</b>الفيلم الصافي يعني «لا ضوء وصل هنا»، أي أسود المشهد. إن قيست القاعدة خطأً انزاحت كل ألوان الرول. لذلك خصّصنا لها <a href="#base">فصلاً كاملاً</a>.</div>
+</section>
+
+<section id="setup">
+<p class="kicker mono"><i></i>03 · On the copy stand</p>
+<h2>التجهيز قبل المسح</h2>
+<p class="lead">جودة النتيجة تُحسم على طاولة المسح قبل أن تفتح التطبيق.</p>
+<ul>
+<li><b>صوّر <span class="k b">RAW</span>.</b> ملفات <span class="k b">JPEG</span> من الكاميرا تحمل توازن أبيض ومنحنى تباين يفسدان الحساب.</li>
+<li><b>ثبّت التعريض للرول كله.</b> الكاميرا على <span class="k b">M</span>، و<span class="k b">ISO</span> أدنى قيمة أصلية، وفتحة متوسطة (مثل <span class="k b">f/8</span>).</li>
+<li><b>عرِّض إلى اليمين دون قطع.</b> اجعل أصفى جزء من الفيلم عالياً في مدى الحسّاس دون أن تُقطع أي قناة. زر <span class="k b">Auto exposure</span> في نافذة الكاميرا يضعه عند 70% من المدى.</li>
+<li><b>ضوء منتظم.</b> إن كانت الزوايا أغمق من الوسط، صوّر الضوء وحده مرة واحدة بلا فيلم واستعمله كـ<span class="k b">Flat Field</span>.</li>
+<li><b>أظهر شيئاً من حافة الفيلم.</b> شريط رفيع من الفيلم الصافي حول الإطار يكفي ليجد التطبيق القاعدة بنفسه.</li>
+<li><b>الكاميرا موازية للفيلم.</b> أداة <span class="k b">Level</span> في العرض الحي تقيس ذلك من الصورة نفسها.</li>
+</ul>
+</section>
+
+<section id="install">
+<p class="kicker mono"><i></i>04 · First launch</p>
+<h2>التثبيت</h2>
+<div class="scroll"><table>
+<tr><th>النظام</th><th>الملف</th><th>الخطوات</th></tr>
+<tr><td>macOS 11 فما فوق<br>Apple Silicon</td><td><code>SMneg-macOS-arm64.dmg</code></td><td>افتح الملف واسحب SMneg إلى <span class="k b">Applications</span>. التطبيق غير موقَّع، فيسألك النظام أول مرة: على macOS 14 وما قبله انقر بالزر الأيمن ثم <span class="k b">Open</span>؛ على macOS 15 وما بعده: <span class="k b">System Settings ▸ Privacy &amp; Security ▸ Open Anyway</span>.</td></tr>
+<tr><td>Windows 10 / 11<br>64 بت</td><td><code>SMneg-Windows-x64.zip</code></td><td>فكّ الضغط وشغّل <code>SMneg.exe</code> من داخل المجلد، وأبقِ باقي الملفات بجانبه. إن حذّرك <span class="k b">SmartScreen</span>: <span class="k b">More info ▸ Run anyway</span>.</td></tr>
+<tr><td>من الشيفرة</td><td>Python 3.10 فما فوق</td><td><code>git clone https://github.com/saidmrigua/SmNeg.git</code> ثم <code>pip install -e .</code> ثم <code>smneg</code>. أجهزة Mac بمعالج Intel تعمل بهذه الطريقة فقط.</td></tr>
+</table></div>
+<p>احسب عدة غيغابايتات من الذاكرة لإطارات 45 ميغابكسل. الإعدادات تُحفظ في تفضيلات النظام باسم <span class="k b">SMneg</span>، وبيانات كل جلسة في ملف <code>smneg-session.json</code> داخل مجلدها.</p>
+</section>
+<section id="tour">
+<p class="kicker mono"><i></i>05 · The window</p>
+<h2>جولة في الواجهة</h2>
+<p class="lead">نافذة واحدة فيها كل شيء: الإطارات في الأعلى، والمفاتيح في الأسفل.</p>
+<figure><img src="img/main-grid.jpg" alt="النافذة الرئيسية لتطبيق SMneg في عرض الشبكة: ستة إطارات لحقول وأزهار، وتحتها أشرطة التحكم"><figcaption>عرض الشبكة: ستة إطارات في الصفحة. الإطار المحدَّد محاط بالسماوي.</figcaption></figure>
+<h3>الشريط العلوي</h3>
+<div class="scroll"><table>
+<tr><th>الزر</th><th>ما يفعله</th></tr>
+<tr><td><span class="k b">Select Roll Folder</span></td><td>يفتح مجلداً من الصور الممسوحة كرول.</td></tr>
+<tr><td><span class="k b">Projects</span> <span class="k">⇧⌘O</span></td><td>مكتبة مشاريعك: فتح، إنشاء، إضافة.</td></tr>
+<tr><td><span class="k b">New Project</span></td><td>مشروع جديد مع معلومات الجلسة (العنوان، الفيلم، المكان، المصوّر، الحقوق).</td></tr>
+<tr><td><span class="k b">Project Info</span></td><td>تعديل هذه المعلومات لاحقاً.</td></tr>
+<tr><td><span class="k b">Backups</span></td><td>العودة إلى حالة سابقة للمشروع. الصور الأصلية لا تُمَسّ أبداً.</td></tr>
+<tr><td><span class="k b">Hot Folder</span></td><td>مراقبة مجلد وإدخال كل ملف جديد فور اكتمال كتابته.</td></tr>
+<tr><td><span class="k b">Capture</span> <span class="k">⌘↩</span></td><td>التقاط صورة: من الكاميرا المتصلة، أو عبر <span class="k b">Nikon NX Tether</span> على macOS.</td></tr>
+<tr><td><span class="k b">Camera</span> <span class="k">⇧⌘K</span></td><td>نافذة التحكم بالكاميرا.</td></tr>
+<tr><td><span class="k b">Zoom</span> <span class="k">Z</span></td><td>الإطار بنسبة 100%.</td></tr>
+<tr><td><span class="k b">Flat Field</span></td><td>اختيار صورة الضوء بلا فيلم لتسوية الإضاءة.</td></tr>
+<tr><td><span class="k b">Original</span> <span class="k">O</span></td><td>الصورة كما هي قبل القلب.</td></tr>
+<tr><td><span class="k b">Keys</span> <span class="k">F1</span></td><td>قائمة كل الاختصارات، وفيها خيار التحديثات.</td></tr>
+</table></div>
+<h3>بطاقة الإطار وسطر المعلومات</h3>
+<p>كل إطار يحمل رقمه وزاوية دورانه، وتحته أربع قيم: <span class="k b">C</span> و<span class="k b">M</span> و<span class="k b">Y</span> و<span class="k b">D</span>، ثم حالته (<span class="k b">READY</span> أو <span class="k b">PASS</span>). تحت الصور سطر صغير يلخّص الإطار المحدَّد. اقرأه دائماً، فهو يخبرك من أين جاء اللون:</p>
+<div class="scroll"><table>
+<tr><th>ما تقرؤه</th><th>معناه</th></tr>
+<tr><td><span class="k b">Auto print: On</span></td><td>التعريض والتباين يُضبطان آلياً لهذا الإطار. <span class="k b">Off (Flat master)</span>: صورة مسطّحة بتباين المشهد 1:1.</td></tr>
+<tr><td><span class="k b">Base: rebate</span></td><td>القاعدة قيست على حافة هذا الإطار نفسه.</td></tr>
+<tr><td><span class="k b">Base: clear area → roll</span></td><td>لم تُوجد حافة، فأُخذت قاعدة الرول.</td></tr>
+<tr><td><span class="k b">Base: picked / reference</span></td><td>قاعدة اخترتها أنت بالنقر، أو قيست على صور للفيلم الصافي.</td></tr>
+<tr><td><span class="k b">Film: …</span></td><td>ملف فيلم مطبَّق. يجب أن يكون لهذا الفيلم وتحت هذا الضوء.</td></tr>
+<tr><td><span class="k b">Profile: …</span></td><td>ملف كاميرا <span class="k b">IT8</span> مطبَّق.</td></tr>
+<tr><td><span class="k b">Matched (pasted)</span></td><td>الإطار يُطبع بإعدادات إطار آخر أُلصقت عليه.</td></tr>
+</table></div>
+<h3>أشرطة التحكم</h3>
+<ul>
+<li><b><span class="k b">PRINTER LIGHTS</span>:</b> ستة أزرار للّون وزر <span class="k b">Reset Color</span>. انظر <a href="#colour">تصحيح اللون</a>.</li>
+<li><b><span class="k b">DENSITY · TONE</span>:</b> الكثافة بخمسة أزرار، <span class="k b">Auto Print</span>، قائمة الملف اللوني <span class="k b">TONE</span>، <span class="k b">Curve</span>، وحقل <span class="k b">LUT</span>.</li>
+<li><b><span class="k b">FRAME</span>:</b> التدوير، القص، <span class="k b">Hold</span>، <span class="k b">Pass</span>، التنقل، التراجع، والتصدير.</li>
+<li><b>شريط الإعداد:</b> <span class="k b">ENGINE</span> (المحرّك)، <span class="k b">GPU</span>، <span class="k b">Rotate on import</span>، <span class="k b">Crop on import</span>، <span class="k b">CAMERA</span> (ملف الكاميرا)، <span class="k b">FILM</span> (ملف الفيلم وقاعدته)، <span class="k b">METER</span> (طريقة القياس)، ثم أدوات النقر الأربع.</li>
+</ul>
+<p>الأزرار التي تفتح نافذة تحمل علامة صغيرة. المفاتيح التي تبقى مفعّلة (<span class="k b">Hold</span>، <span class="k b">Pass</span>، <span class="k b">Auto Print</span>) تُظهر حلقة تتحول إلى علامة صح، فلا تعتمد على اللون وحده. إن ضاقت النافذة انتقلت المجموعات إلى أسطر إضافية كاملة دون أن يُقصّ أي نص.</p>
+<figure><img src="img/main-enlarged.jpg" alt="العرض المكبَّر لإطار واحد: شقائق نعمان حمراء في حقل قمح"><figcaption>العرض المكبَّر (<span class="k">Space</span>): إطار واحد، وفيه تعمل أدوات النقر والتكبير.</figcaption></figure>
+</section>
+
+<section id="flow">
+<p class="kicker mono"><i></i>06 · Eight steps, in order</p>
+<h2>سير العمل من البداية إلى النهاية</h2>
+<ol class="steps">
+<li><div><b>صوّر الرول</b>بـ<span class="k b">RAW</span>، بتعريض ثابت، وأصفى الفيلم عالٍ دون قطع. صوّر الضوء وحده مرة إن أردت <span class="k b">Flat Field</span>.</div></li>
+<li><div><b>أنشئ مشروعاً</b><span class="k b">New Project</span>: اكتب العنوان، الفيلم، المكان، المصوّر والحقوق. هذه المعلومات تملأ نافذة التصدير وأسماء الملفات لاحقاً.</div></li>
+<li><div><b>أدخل الصور</b><span class="k b">Select Roll Folder</span> لمجلد جاهز، أو <span class="k b">Hot Folder</span> لتدخل الصور وأنت تصوّر، أو صوّر مباشرة من نافذة <span class="k b">Camera</span>.</div></li>
+<li><div><b>ثبّت قاعدة الفيلم</b>إن كانت الحافة ظاهرة في الإطارات فلا تفعل شيئاً. وإلا: <span class="k">B</span> ثم انقر الفيلم الصافي، أو <span class="k b">Pick film base</span> من نافذة الكاميرا.</div></li>
+<li><div><b>صحّح الإطار الأول</b><span class="k">Space</span> للعرض المكبَّر. اللون بـ<span class="k">Q</span><span class="k">A</span> <span class="k">W</span><span class="k">S</span> <span class="k">E</span><span class="k">D</span>، والكثافة بـ<span class="k">↑</span><span class="k">↓</span>. أو <span class="k">N</span> ثم انقر شيئاً رمادياً.</div></li>
+<li><div><b>عمّم على الرول</b><span class="k">H</span> ليأخذ كل إطار تالٍ الإعدادات نفسها، أو <span class="k">⌘C</span> و<span class="k">⌘V</span> بين إطارين.</div></li>
+<li><div><b>نظّف</b>دوّر بـ<span class="k">←</span><span class="k">→</span> أو <span class="k">J</span> للكل، قص بـ<span class="k">K</span>، واستبعد ما لا تريده بـ<span class="k">P</span>.</div></li>
+<li><div><b>صدّر</b><span class="k">⌘E</span>: اختر الوجهة، الصيغة، وقالب الأسماء. و<span class="k">⇧⌘E</span> لورقة تلامس للرول كله.</div></li>
+</ol>
+</section>
+
+<section id="colour">
+<p class="kicker mono"><i></i>07 · Printer lights</p>
+<h2>تصحيح اللون: أضواء الطابعة</h2>
+<p class="lead">ثلاثة ألوان وكثافة. هذا كل ما كان في يد عامل المختبر، وهو كل ما تحتاجه.</p>
+<div class="scroll"><table>
+<tr><th>المفتاح</th><th>الزر</th><th>الأثر على الصورة</th></tr>
+<tr><td><span class="k">Q</span> / <span class="k">A</span></td><td><span class="k b">+C</span> / <span class="k b">−C (+R)</span></td><td>أكثر سماوياً / أكثر أحمر</td></tr>
+<tr><td><span class="k">W</span> / <span class="k">S</span></td><td><span class="k b">+M</span> / <span class="k b">−M (+G)</span></td><td>أكثر أرجوانياً / أكثر أخضر</td></tr>
+<tr><td><span class="k">E</span> / <span class="k">D</span></td><td><span class="k b">+Y</span> / <span class="k b">−Y (+B)</span></td><td>أكثر أصفر / أكثر أزرق</td></tr>
+<tr><td><span class="k">↑</span> / <span class="k">↓</span></td><td><span class="k b">+1D</span> / <span class="k b">−1D</span></td><td>أفتح / أغمق. <span class="k b">±3D</span> لثلاث نقاط دفعة واحدة.</td></tr>
+</table></div>
+<p>القاعدة للحفظ: كل لون يطرد مقابله. الصورة مائلة للأخضر؟ أضف أرجوانياً (<span class="k">W</span>). مائلة للأزرق؟ أضف أصفر (<span class="k">E</span>). مائلة للأحمر؟ أضف سماوياً (<span class="k">Q</span>).</p>
+<div class="note"><b>كم تساوي النقطة؟</b>في المحرّك <span class="k b">Scientific</span> كل نقطة تساوي 0.025 في لوغاريتم التعريض، أي 1/12 من الوقفة. اثنتا عشرة نقطة كثافة تساوي وقفة كاملة. القيم تظهر تحت كل إطار، فتستطيع تدوينها وإعادتها.</div>
+<h3>أدوات النقر الأربع</h3>
+<p>تعمل في العرض المكبَّر مع المحرّك <span class="k b">Scientific</span>. النقرة تصيب المكان الصحيح من الصورة مهما كان التدوير أو القص أو التكبير.</p>
+<div class="scroll"><table>
+<tr><th>الأداة</th><th>أين تنقر</th><th>ماذا يحدث</th></tr>
+<tr><td><span class="k b">Grey Pick</span> <span class="k">N</span></td><td>شيء يجب أن يكون رمادياً محايداً</td><td>تُضبط قيمتا <span class="k b">C</span> و<span class="k b">Y</span> ليصير رمادياً، و<span class="k b">M</span> تبقى. نقرة ثانية على رمادي أفتح أو أغمق بوضوح تصحّح أيضاً الميل الذي يزداد نحو الإضاءات أو الظلال (حتى خمس نقرات). <span class="k">⇧N</span> يمسحها.</td></tr>
+<tr><td><span class="k b">Black Pick</span> <span class="k">G</span></td><td>أغمق شيء في الصورة</td><td>يصير أسود محايداً، كل قناة من قيمتها، والأبيض يبقى مكانه. أسود أعمق وبلا صبغة في نقرة. <span class="k">⌘G</span> يعمّمه على رول الإطار، و<span class="k">⇧G</span> يزيله.</td></tr>
+<tr><td><span class="k b">Area Pick</span> <span class="k">I</span></td><td>زاويتان متقابلتان حول الجزء المهم</td><td>يُقرأ تعريض الإطار وتباينه من هذا الجزء وحده، فلا تحكمه سماء ساطعة أو مصباح بجانب الموضوع. لا يُقصّ شيء. <span class="k">⇧I</span> يزيله.</td></tr>
+<tr><td><span class="k b">Base Pick</span> <span class="k">B</span></td><td>الفيلم الصافي بين الإطارات</td><td>تُضبط قاعدة الفيلم لهذا الإطار، ولإطارات الرول التي لا تظهر فيها حافة. <span class="k">⇧B</span> يعيد الكشف الآلي.</td></tr>
+</table></div>
+<div class="note care"><b>متى أستعمل <span class="k b">Grey Pick</span>؟</b>حين تجد في الصورة شيئاً تعرف أنه محايد: جدار أبيض، إسفلت، غيمة، قميص أبيض. لا تنقر على شيء «يبدو» رمادياً وهو في ضوء الغروب مثلاً، فسيُزال دفء المشهد كله.</div>
+</section>
+
+<section id="tone">
+<p class="kicker mono"><i></i>08 · Density and tone</p>
+<h2>الكثافة والدرجات</h2>
+<h3><span class="k b">Auto Print</span> <span class="k">L</span></h3>
+<p>مفعَّل افتراضياً. يضبط لكل إطار التعريض والتباين كما تفعل طابعة المختبر، ويترك اللون للرول. حين تطفئه تحصل على <b>النسخة المسطّحة</b>: تباين المشهد كما هو 1:1، مناسبة لمن يريد إكمال التلوين في برنامج آخر.</p>
+<h3><span class="k b">METER</span>: من أين يُقاس السطوع</h3>
+<div class="scroll"><table>
+<tr><th>الخيار</th><th>السلوك</th><th>متى</th></tr>
+<tr><td><span class="k b">Frame</span></td><td>كل إطار يمتد من الأسود إلى الأبيض بنفسه.</td><td>الافتراضي، ومناسب لمعظم الرولات.</td></tr>
+<tr><td><span class="k b">Balanced</span></td><td>نصف من الإطار ونصف من الرول.</td><td>رول فيه مشاهد متقاربة تريده متناسقاً.</td></tr>
+<tr><td><span class="k b">Roll lock</span></td><td>إعداد واحد للرول: الدرجة نفسها تُطبع بالشكل نفسه في كل إطار.</td><td>سلسلة يجب أن تتطابق، أو إطارات داكنة عمداً.</td></tr>
+</table></div>
+<p>اللون في الحالات الثلاث يأتي من الرول: وسيط إطاراته، فلا تستطيع صورة واحدة قوية اللون أن تصبغ الباقي.</p>
+<h3>الملف اللوني <span class="k b">TONE</span> <span class="k">T</span></h3>
+<div class="scroll"><table>
+<tr><th>الملف</th><th>الشكل</th></tr>
+<tr><td><span class="k b">Natural</span></td><td>تباين المشهد كما هو، مع انحناءة ناعمة فوق 80% حتى لا تُقطع الإضاءات.</td></tr>
+<tr><td><span class="k b">Flat</span></td><td>تباين أقل (0.85).</td></tr>
+<tr><td><span class="k b">S Curve</span></td><td>تباين أعلى (1.25).</td></tr>
+<tr><td><span class="k b">Print</span></td><td>الصورة عبر منحنى ورق الطباعة: وسط مستقيم، قدم طويلة ناعمة نحو بياض الورق، وكتف قصير نحو سواده. والألوان عبر أصباغ ورق <span class="k b">RA-4</span> نفسها.</td></tr>
+<tr><td><span class="k b">Cineon</span></td><td>قيم لوغاريتمية كقيم ماسحات السينما، تُعرض عبر ملف <span class="k b">LUT</span> من اختيارك.</td></tr>
+</table></div>
+<div class="note"><b>حقل <span class="k b">LUT</span> يخص <span class="k b">Cineon</span> وحده.</b>ملف <code>.cube</code> (محاكاة فيلم طباعة أو مظهر تلوين) يُطبَّق على الإطارات التي ملفها <span class="k b">Cineon</span> فقط. مع أي ملف آخر يظهر الحقل باهتاً ولا أثر له. مظاهر <span class="k b">DaVinci Resolve</span> تُدرج تلقائياً إن كان مثبَّتاً، و<span class="k b">Strength</span> يمزج الـ<span class="k b">LUT</span> بالتحويل القياسي. مع التطبيق مظهر <span class="k b">Warm Print</span>.</div>
+<h3><span class="k b">Curve</span> <span class="k">U</span>: الدرجات واللون حسب المنطقة</h3>
+<figure><img src="img/tone.jpg" alt="نافذة Tone and colour by range: منزلقا الظلال والإضاءات، منحنى حر، وأضواء الطابعة لكل منطقة"><figcaption>نافذة الدرجات: منزلقان، منحنى حر، ولون كل منطقة.</figcaption></figure>
+<ul>
+<li><b><span class="k b">Shadows</span> و<span class="k b">Highlights</span>:</b> منزلقان لفتح الظلال أو استرجاع الإضاءات.</li>
+<li><b>المنحنى الحر:</b> انقر لإضافة نقطة واسحبها؛ النقر بالزر الأيمن يحذفها. المنحنى لا يعكس الدرجات أبداً.</li>
+<li><b>اللون حسب المنطقة:</b> سماوي وأرجواني وأصفر للظلال وحدها، وللوسط، وللإضاءات. الأسود والأبيض يبقيان مكانهما.</li>
+<li><b><span class="k b">Protect skin</span>:</b> كم تحتفظ البشرة بلونها أمام هذا التوازن. عند 100 لا يمسّ الوجه.</li>
+</ul>
+<h3>التباين والتشبّع والحدّة</h3>
+<p>التباين بـ<span class="k">⌥↑</span> و<span class="k">⌥↓</span>، التشبّع بـ<span class="k">⌘↑</span> و<span class="k">⌘↓</span>، والحدّة من زر <span class="k b">Sharpness</span>. <span class="k">R</span> يعيد الإطار كله إلى الافتراضي، و<span class="k b">Reset Color</span> يصفّر الألوان الثلاثة فقط.</p>
+</section>
+
+<section id="frame">
+<p class="kicker mono"><i></i>09 · Rotate and crop</p>
+<h2>الإطار والقص</h2>
+<div class="scroll"><table>
+<tr><th>المهمة</th><th>الطريقة</th></tr>
+<tr><td>تدوير ربع دورة</td><td><span class="k">→</span> باتجاه عقارب الساعة، <span class="k">←</span> عكسها.</td></tr>
+<tr><td>تعديل كل الإطارات</td><td><span class="k b">Auto Rotate</span> <span class="k">J</span>: يقيم الصور المائلة حيث تدلّ سماء صافية على الأعلى. ما لا دليل فيه يُترك لك.</td></tr>
+<tr><td>عكس مرآة</td><td><span class="k">M</span>.</td></tr>
+<tr><td>قص آلي لإطار</td><td><span class="k">C</span>: يقص الإطار الحالي إلى صورته، وضغطة ثانية تعيده كاملاً. في محرّك Classic يقص 5% من كل جهة.</td></tr>
+<tr><td>قص يدوي</td><td><span class="k">K</span>: ارسم إطاراً، اختر نسبة أو <span class="k b">Libre</span>، وعدّل الميل برسم خط <span class="k b">A → B</span> على أفق مائل.</td></tr>
+<tr><td>قص كل الرول</td><td><span class="k b">Auto Crop</span> <span class="k">⇧C</span> أو <span class="k">⇧K</span>: يقص كل إطار بلا قص إلى صورته، حيث يجدها بيقين داخل الفيلم الصافي. خطوة تراجع واحدة.</td></tr>
+<tr><td>قص عند الإدخال</td><td><span class="k b">Crop on import</span>: كل إطار جديد يُقص وهو يدخل. الإطار الذي لا تُعرف صورته بيقين يُترك كاملاً، والقص اليدوي لا يُستبدل أبداً.</td></tr>
+<tr><td>تدوير عند الإدخال</td><td><span class="k b">Rotate on import</span>.</td></tr>
+<tr><td>تكبير</td><td><span class="k">Z</span> لـ100%، العجلة للتكبير السلس، السحب للتحريك، <span class="k">Esc</span> للعودة.</td></tr>
+<tr><td>فحص القطع</td><td><span class="k">X</span>: يلوّن ما تجاوز الأبيض.</td></tr>
+<tr><td>استبعاد إطار</td><td><span class="k">P</span>: يصير <span class="k b">PASS</span> ولا يُصدَّر. اضغط ثانية لإرجاعه.</td></tr>
+</table></div>
+<p>القص والميل ينتميان للصورة لا للشاشة: إن دوّرت الإطار بعد قصه تحرك مربع القص معه وبقي يحيط بالجزء نفسه من المشهد.</p>
+</section>
+
+<section id="roll">
+<p class="kicker mono"><i></i>10 · The whole roll</p>
+<h2>العمل على الرول كله</h2>
+<ul>
+<li><b><span class="k b">Hold</span> <span class="k">H</span>:</b> إعدادات الإطار الحالي تُعطى لكل إطار بعده، وللإطارات الجديدة التي تدخل. الطريقة الأسرع لرول صُوّر في ضوء واحد.</li>
+<li><b>نسخ ولصق <span class="k">⌘C</span> / <span class="k">⌘V</span>:</b> في المحرّك <span class="k b">Scientific</span> يُطبع الإطار الملصوق عليه تماماً كالمنسوخ: التعريض والتباين وتوازن اللون نفسها. <span class="k">⇧⌘V</span> يحرّره ليُقاس بنفسه من جديد.</li>
+<li><b>تراجع <span class="k">⌘Z</span> وإعادة <span class="k">⇧⌘Z</span>:</b> لقطة من الإطار تُحفظ قبل كل تعديل، حتى 200 خطوة.</li>
+<li><b>التنقل:</b> <span class="k">Enter</span> أو <span class="k">⌘→</span> للإطار التالي، <span class="k">⌘←</span> للسابق، <span class="k">⇧⌘→</span> و<span class="k">⇧⌘←</span> لستة إطارات.</li>
+</ul>
+<h3>أكثر من رول في مشروع واحد</h3>
+<p>لكل رول قاعدة فيلمه وتوازنه. من قائمة <span class="k b">FILM</span>: <span class="k b">New roll starts at this frame</span> يبدأ رولاً جديداً من الإطار المحدَّد، و<span class="k b">Join this roll with the previous one</span> يضمّه للذي قبله. إطار واحد وحده في رول لا يكفي لتقدير اللون: التوازن يحتاج ثلاثة إطارات على الأقل، ويصير موثوقاً مع رول كامل متنوع المشاهد.</p>
+<h3>النسخ الاحتياطية</h3>
+<p>ملف المشروع يحمل ما لا تستطيع الصور الأصلية إعادته: قص كل إطار ولونه ودرجاته، والرولات وقواعدها. يحفظ التطبيق نسخة منه كل عشر دقائق من العمل، ونسخة قبل أي حفظ يُسقط إطارات كثيرة، في <code>.smneg/backups</code>. زر <span class="k b">Backups</span> يعرضها بتاريخها وعدد إطاراتها ويفتح المشروع كما كان. الحالة التي قبل الرجوع تُحفظ بدورها، فالرجوع نفسه قابل للتراجع.</p>
+</section>
+<section id="engines">
+<p class="kicker mono"><i></i>11 · Two engines</p>
+<h2>المحرّكان: <span class="k b">Scientific</span> و<span class="k b">Classic</span></h2>
+<p class="lead">في التطبيق طريقتان للقلب. الأولى تقيس الفيلم، والثانية تمدّد كل إطار لوحده.</p>
+<div class="scroll"><table>
+<tr><th></th><th><span class="k b">Scientific</span> (الافتراضي)</th><th><span class="k b">Classic</span></th></tr>
+<tr><td>المرجع</td><td>قاعدة الفيلم المقيسة</td><td>محتوى الصورة نفسها</td></tr>
+<tr><td>اللون</td><td>من الرول كله: الرمادي يبقى رمادياً أياً كان ما في الإطار</td><td>من كل إطار وحده: يتبع ما فيه</td></tr>
+<tr><td>التعريض</td><td><span class="k b">Auto print</span> بثلاث طرق قياس، أو نسخة مسطّحة</td><td>تمديد من 0.5% إلى 99.5% لكل قناة</td></tr>
+<tr><td>الأبيض والأسود</td><td>يُكتشف ويُعرض محايداً</td><td>لا تمييز</td></tr>
+<tr><td>الأدوات</td><td>النقر الأربع، ملف الفيلم، ملف الكاميرا، <span class="k b">Print</span>، <span class="k b">Cineon</span>، القص الآلي</td><td>المفاتيح الأساسية</td></tr>
+<tr><td>لماذا بقي</td><td></td><td>للمقارنة، ولأن أرشيف المستخدمين القدامى لُوِّن به. ناتجه لا يتغير أبداً.</td></tr>
+</table></div>
+<p>تبدّل بينهما من قائمة <span class="k b">ENGINE</span>. التبديل يعيد قراءة كل الإطارات، وإعداداتك تبقى لكن المفاتيح نفسها تعطي نتيجة مختلفة.</p>
+<div class="note"><b>بصراحة عن الدقة.</b>الإصدار 0.1.0 اختبره مستخدمون على أهداف <span class="k b">IT8</span> مصوَّرة على فيلم فكان خطأ الرمادي كبيراً (ΔE من 5.8 إلى 21.5). المحرّك <span class="k b">Scientific</span> هو الجواب: على نموذج فيلم اصطناعي ينزل خطأ الرمادي من 13–16 إلى 2.2–3.1 بعد ضبط كثافة واحد. هذه نتائج محاكاة؛ القياس على أهداف حقيقية مصوَّرة على فيلم ما زال مطلوباً.</div>
+<p><b><span class="k b">GPU</span>:</b> المعاينة والتكبير والتصدير تُرسم على معالج الرسوم. يتحقق التطبيق أولاً أن ناتجه يطابق ناتج المعالج العادي، ويعود إليه وحده إن اختلفا. على جهاز <span class="k b">M1 Max</span> ترسم معاينة الإطار في نحو 11 مللي ثانية، وإطار 45 ميغابكسل كاملاً في أقل من ثانية.</p>
+</section>
+
+<section id="base">
+<p class="kicker mono"><i></i>12 · The orange mask, measured</p>
+<h2>قاعدة الفيلم</h2>
+<p class="lead">أهم قياس في التطبيق. إن صحّت القاعدة صحّ اللون، وإن أخطأت انحرف كل شيء.</p>
+<p>القاعدة هي لون الفيلم حيث لم يصله ضوء. في الفيلم الملوّن هي برتقالية (القناع). يجدها التطبيق من أربعة مصادر، بهذا الترتيب من الثقة:</p>
+<ol>
+<li><b>مرجع من صور الفيلم الصافي.</b> صوّر بداية الرول مرتين أو ثلاثاً بتعريض الرول نفسه، ثم <span class="k b">FILM ▸ Film base reference from scans of clear film (leader)…</span>. أو من نافذة الكاميرا: <span class="k b">Pick film base</span> ثم انقر الفيلم الصافي في المعاينة.</li>
+<li><b>نقرتك.</b> <span class="k">B</span> ثم نقرة على الحافة بين إطارين.</li>
+<li><b>حافة الإطار.</b> يبحث التطبيق عن شريط من الفيلم الأصفى يمتد على جانب الإطار. الضوء العاري وحامل الفيلم يُرفضان لأنهما بلا قناع برتقالي.</li>
+<li><b>تقدير.</b> إن لم يظهر شيء من ذلك، يُؤخذ أصفى جزء من الرول.</li>
+</ol>
+<div class="note care"><b>ثلاثة أخطاء تُفسد القاعدة</b>
+<ul>
+<li>نقرة <span class="k b">Pick film base</span> على جزء من الصورة لا على فيلم صافٍ. النتيجة: لون غريب في الرول كله.</li>
+<li>قاعدة قيست بتعريض مختلف عن تعريض الرول.</li>
+<li>نقرة على الضوء العاري (ثقب أو فراغ في الحامل). التطبيق يحذّرك حين لا يجد القناع البرتقالي.</li>
+</ul>
+العلاج: <span class="k b">FILM ▸ Remove film base reference</span>، فيعود الرول إلى حواف إطاراته، أو التقط القاعدة من جديد.</div>
+<p>للحماية: حين تتفق حواف إطارات الرول فيما بينها على قاعدة غير التي اخترتها، يعتمد التطبيق الحواف وينبّهك في شريط الحالة. وحين يتغير <span class="k b">Flat Field</span> تُقاس القواعد من جديد عبره، ولا تُقبل قراءة لا تشبه الفيلم الذي قيس من قبل.</p>
+<h3><span class="k b">Flat Field</span></h3>
+<p>صورة <span class="k b">RAW</span> للضوء وحده بلا فيلم، بالعدسة والفتحة والتركيز نفسها. يحوّلها التطبيق إلى سطح أملس (فلا ينطبع الغبار ولا حافة الحامل على صورك) ويضرب كل إطار فيه ليزيل تعتيم الزوايا وعدم انتظام الضوء. يرفض المرجع إن كان محروقاً، أو مظلماً جداً، أو بتأطير مختلف. صوّره قبل التقاط قاعدة الفيلم.</p>
+</section>
+
+<section id="calib">
+<p class="kicker mono"><i></i>13 · Calibrate your film</p>
+<h2>المعايرة: ملف الفيلم وملف الكاميرا</h2>
+<p class="lead">اختيارية. التطبيق يعطي نتيجة جيدة بدونها، وهي لمن يريد أن يقيس بدل أن يقدّر.</p>
+<h3>ملف الفيلم (حقل <span class="k b">FILM</span>)</h3>
+<p>يصف <b>فيلماً واحداً على إعداد مسح واحد</b> (ضوء + كاميرا). يحمل ثلاثة أشياء: مصفوفة التداخل بين الأصباغ، ميول الطبقات الثلاث مقيسة على رماديات اللوحة، وتباين الفيلم.</p>
+<ol class="steps">
+<li><div><b>صوّر اللوحة على الفيلم</b><span class="k b">ColorChecker Classic 24</span> أو <span class="k b">Spyder Checkr 24</span>، في ضوء نهار منتظم بلا لمعان، تملأ نحو ثلث الإطار. ثلاثة إطارات: عادي، −1 و+1 وقفة.</div></li>
+<li><div><b>امسحها كعادتك</b>الكاميرا والضوء والعدسة نفسها، <span class="k b">Flat Field</span> مفعَّل، وشيء من الفيلم الصافي في الإطار.</div></li>
+<li><div><b>عاير</b>افتح الإطار العادي، ثم <span class="k b">FILM ▸ Calibrate from a colour chart on this frame…</span> وانقر مراكز المربعات الأربعة في الزوايا بأي ترتيب. التطبيق يعرف أي اللوحتين هي وكيف هي موضوعة.</div></li>
+<li><div><b>اقرأ النتيجة واحفظ</b>يعرض اللوحة التي قرأها وخطأ اللون قبل ← بعد. يُحفظ الملف في <code>Documents/SmNeg/film_profiles/</code>.</div></li>
+</ol>
+<p>لوحة قُرئت جيداً تترك خطأً بين 2 و5. إن بقي فوق 10 قال التطبيق إن اللوحة لم تُقرأ ولم يصنع ملفاً.</p>
+<div class="note"><b>الملف مربوط بضوئه.</b>ملف صُنع بمصدر ضوء معيّن لا يصلح لمصدر آخر: يُزيح كل ألوان الرول. لذلك يبدأ كل مشروع جديد على <span class="k b">Automatic</span>، ويسألك التطبيق قبل استعمال ملف لم تُقرأ لوحته.</div>
+<p><b>بلا لوحة:</b> بعد رول جيد متنوع المشاهد (ستة إطارات ملوّنة على الأقل): <span class="k b">FILM ▸ Save this roll's colour balance as a film profile…</span>. يحفظ توازن الطبقات فقط، وتستعمله لاحقاً لرولات قصيرة أو إطارات مفردة من الفيلم نفسه على الإعداد نفسه. لا تستعمل توازن فيلم على فيلم آخر: الأفلام تختلف بوضوح حتى تحت الضوء نفسه.</p>
+<h3>ملف الكاميرا (حقل <span class="k b">CAMERA</span>)</h3>
+<p>ملف مقيس على هدف <span class="k b">IT8</span> شفاف (سلايد)، يصف الكاميرا مع مصدر الضوء. يُطبَّق بعد القلب فيصحّح الصبغة والتشبّع ويترك الرماديات. هو دقيق للسلايد؛ للنيجاتيف هو تقريب، وملف الفيلم هو التصحيح الأدق. لا يُنصح باستعمالهما معاً.</p>
+</section>
+
+<section id="projects">
+<p class="kicker mono"><i></i>14 · A library of rolls</p>
+<h2>المشاريع</h2>
+<p>المشروع مجلد عادي فيه صورك وملف <code>smneg-session.json</code>. لا قاعدة بيانات ولا صيغة مغلقة: تستطيع نقله أو نسخه كأي مجلد.</p>
+<div class="scroll"><table>
+<tr><th>في المجلد</th><th>محتواه</th></tr>
+<tr><td><code>smneg-session.json</code></td><td>إعدادات كل إطار، الرولات وقواعدها، مرجع <span class="k b">Flat Field</span>، ومعلومات الجلسة. يُفحص قبل فتحه؛ إن كان تالفاً بقيت جلستك الحالية كما هي.</td></tr>
+<tr><td><code>.smneg/previews</code></td><td>معاينات محفوظة (نحو 10 ميغابايت للإطار) ليُفتح المشروع في ثوانٍ. يمكن حذف المجلد في أي وقت.</td></tr>
+<tr><td><code>.smneg/backups</code></td><td>نسخ ملف المشروع.</td></tr>
+<tr><td><code>.smneg/film-base</code> و<code>flat-field</code></td><td>لقطات القاعدة والضوء اللاقطة من نافذة الكاميرا.</td></tr>
+</table></div>
+<p>نافذة <span class="k b">Projects</span> (<span class="k">⇧⌘O</span>) تعرض كل مشروع بغلافه وعنوانه وفيلمه وتاريخه وعدد إطاراته، مع بحث وترتيب. <span class="k b">Add existing…</span> يضيف مجلد جلسة أو مجلداً أباً بكل ما فيه. <span class="k b">Remove from list</span> يزيل المشروع من القائمة فقط؛ المجلد وملفاته لا تُحذف. على جهاز <span class="k b">M1 Max</span> يُفتح رول من 55 إطاراً في نحو ثانيتين من المعاينات المحفوظة، ونحو 27 ثانية في أول مرة.</p>
+</section>
+
+<section id="camera">
+<p class="kicker mono"><i></i>15 · Direct tethering</p>
+<h2>التصوير من التطبيق: نافذة <span class="k b">Camera</span></h2>
+<p class="lead">صِل الكاميرا بـUSB، افتح النافذة بـ<span class="k">⇧⌘K</span>، وصوّر الرول مباشرة داخل المشروع.</p>
+<figure><img src="img/camera-positive.jpg" alt="نافذة Camera: معاينة حية موجبة لشقائق نعمان في حقل قمح، وبجانبها مجموعات الكاميرا والتعريض والمشروع وزر SHOOT"><figcaption>نافذة الكاميرا والعرض الحي معروضاً كصورة موجبة. الصورة هنا من كاميرا بديلة للشرح.</figcaption></figure>
+<h3>الاتصال</h3>
+<ul>
+<li><b><span class="k b">gPhoto2</span>:</b> لمعظم الكاميرات (نيكون، فوجي، كانون، سوني…). مكتبته مضمَّنة في تطبيق macOS.</li>
+<li><b><span class="k b">Nikon SDK</span>:</b> لكاميرات <span class="k b">Z</span>، عبر مساعد صغير تبنيه أنت من ملفات نيكون التي تنزّلها بنفسك. ملفات نيكون ليست جزءاً من التطبيق ولا تُوزَّع معه.</li>
+</ul>
+<p>كاميرا واحدة يمسكها برنامج واحد: أغلق <span class="k b">NX Tether</span> وأي برنامج كاميرا آخر قبل الضغط على <span class="k b">Connect</span>.</p>
+<h3>مجموعات الشريط الجانبي</h3>
+<div class="scroll"><table>
+<tr><th>المجموعة</th><th>ما فيها</th></tr>
+<tr><td><span class="k b">Camera</span></td><td>اسم الكاميرا، السائق، و<span class="k b">Connect</span>.</td></tr>
+<tr><td><span class="k b">Exposure</span></td><td><span class="k b">ISO</span>، الغالق، الفتحة، الجودة، توازن الأبيض. <span class="k b">All settings…</span> لكل إعداد تعرضه الكاميرا. <span class="k b">Saved setups</span>: إعداد محفوظ باسم <span class="k b">Negatives</span> للرول وآخر باسم <span class="k b">Flat field</span> للضوء بلا فيلم.</td></tr>
+<tr><td><span class="k b">Project</span></td><td>المشروع المفتوح، اسم الملفات (مرقَّمة بالتتابع)، <span class="k b">Watch</span>، <span class="k b">Auto exposure</span>، <span class="k b">Shoot flat field</span>، <span class="k b">Pick film base</span>.</td></tr>
+</table></div>
+<h3>أدوات العرض الحي</h3>
+<div class="scroll"><table>
+<tr><th>الأداة</th><th>الفائدة</th></tr>
+<tr><td><span class="k b">Live view</span></td><td>صورة محدّد المنظر، للتأطير والتركيز.</td></tr>
+<tr><td><span class="k b">Positive</span></td><td>العرض مقلوباً إلى موجب. بعد أول لقطة يُرسم بمحرّك التحرير نفسه: قاعدة الرول ولونه وملفه اللوني. هو معاينة، وليس التحويل النهائي.</td></tr>
+<tr><td><span class="k b">Peaking</span></td><td>يلوّن أحدّ الحواف، للتركيز على حبيبات الفيلم.</td></tr>
+<tr><td><span class="k b">AF</span>، <span class="k b">Near</span>، <span class="k b">Far</span></td><td>تركيز آلي مرة واحدة، أو تحريك التركيز خطوة خطوة.</td></tr>
+<tr><td><span class="k b">Click to focus</span></td><td>نقرة على المعاينة تنقل نقطة التركيز إليها (سائق <span class="k b">Nikon SDK</span>). الإطار أخضر حين يتم التركيز، أحمر حين لا يتم.</td></tr>
+<tr><td><span class="k b">Magnify</span></td><td>نقرة مزدوجة تكبّر المكان؛ نقرة مزدوجة أخرى تعيد الإطار كاملاً.</td></tr>
+<tr><td><span class="k b">Grid</span> و<span class="k b">Rulers</span></td><td>خطوط ومساطر لتربيع الحامل وتوسيط الإطار.</td></tr>
+<tr><td><span class="k b">Frame</span></td><td>يجد إطار الفيلم في المعاينة ويرسمه مع ميله وبعده عن المركز. أخضر حين يكون مربَّعاً وفي الوسط.</td></tr>
+<tr><td><span class="k b">Level</span></td><td>هل الكاميرا موازية للفيلم؟ يُقرأ من فتحة الحامل نفسها: فقاعة تميل نحو الجانب الأقرب، وزاوية بأجزاء من مئة من الدرجة. أخضر تحت 0.05°.</td></tr>
+<tr><td>زر التدوير</td><td>يدير المعاينة ربع دورة. اللقطات لا تتغير.</td></tr>
+<tr><td><span class="k b">Info</span></td><td>البطارية، اللقطات الباقية، العدسة، التعريض.</td></tr>
+</table></div>
+<h3>التصوير</h3>
+<ul>
+<li><b><span class="k b">SHOOT</span> <span class="k">Space</span>:</b> يلتقط داخل المشروع باسم مرقَّم. الزر يتحرر فور انطلاق الغالق، والملف يصل خلفه.</li>
+<li><b><span class="k b">Watch camera shutter / cable release</span>:</b> يُدخل اللقطات المأخوذة بزر الكاميرا نفسه أو بكابل. مع سائق <span class="k b">Nikon SDK</span> تدخل هذه اللقطات في كل الأحوال.</li>
+<li><b><span class="k b">Auto exposure</span>:</b> لقطة اختبار تقول أين يقع أصفى الفيلم في مدى الحسّاس، ثم يُضبط الغالق ليضعه عند 70%. <span class="k b">ISO</span> والفتحة لا يتغيران. الكاميرا على <span class="k b">M</span>.</li>
+<li><b><span class="k b">Shoot flat field</span>:</b> ارفع الفيلم واضغط. يصير مرجع المشروع.</li>
+<li><b><span class="k b">Pick film base</span>:</b> اضغط ثم انقر الفيلم الصافي في المعاينة، أو اسحب مربعاً حوله. تؤخذ لقطة بتعريض الكاميرا وتُقاس القاعدة هناك.</li>
+</ul>
+<div class="note"><b>سطر الحالة وسجلّ الكاميرا.</b>تحت زر <span class="k b">SHOOT</span> سطر يقول ما حدث. الرفض يظهر بلون تحذير. كل ما يُعرض فيه، وكل أمر أُرسل للكاميرا وجوابها ومدته، يُكتب في <code>~/Library/Logs/SMneg/camera.log</code>. نقرة على السطر تفتح السجلّ. حين تسأل «لماذا لم تلتقط؟» فالجواب هناك، عند كلمة <span class="k b">FAILED</span>.</div>
+</section>
+
+<section id="export">
+<p class="kicker mono"><i></i>16 · Full resolution</p>
+<h2>التصدير</h2>
+<figure><img src="img/export.jpg" alt="نافذة Export scans: الوجهة، القالب الجاهز، الصيغة والجودة، قالب أسماء الملفات، واختيار الصور"><figcaption>نافذة التصدير (<span class="k">⌘E</span>). معلومات الجلسة مملوءة مسبقاً.</figcaption></figure>
+<div class="scroll"><table>
+<tr><th>القالب الجاهز</th><th>الصيغة</th><th>الحجم</th></tr>
+<tr><td><span class="k b">Original · JPEG 100</span></td><td><span class="k b">JPEG</span> 8 بت، جودة 100</td><td>الأصلي</td></tr>
+<tr><td><span class="k b">High quality · JPEG 95</span></td><td><span class="k b">JPEG</span> 8 بت، جودة 95</td><td>الأصلي</td></tr>
+<tr><td><span class="k b">Archive · TIFF 16-bit</span></td><td><span class="k b">TIFF</span> 16 بت بلا فقد</td><td>الأصلي</td></tr>
+<tr><td><span class="k b">Web · 2048 px · JPEG 82</span></td><td><span class="k b">JPEG</span></td><td>الضلع الأطول 2048</td></tr>
+<tr><td><span class="k b">Light web · 1280 px · JPEG 72</span></td><td><span class="k b">JPEG</span></td><td>الضلع الأطول 1280</td></tr>
+<tr><td><span class="k b">Custom</span></td><td>اختيارك</td><td>اختيارك</td></tr>
+</table></div>
+<ul>
+<li><b>المجلد:</b> يُنشأ مجلد جديد باسم الجلسة (التاريخ، العنوان، العميل، الفيلم) داخل الوجهة. إن وُجد أُضيف <span class="k b">(2)</span>، <span class="k b">(3)</span>… لا شيء يُكتب فوق شيء.</li>
+<li><b>الأسماء:</b> قالب بمتغيرات تنقر عليها لإدراجها: <code>{seqn}</code> الرقم التسلسلي، <code>{filenamebase}</code> الاسم الأصلي، <code>{date}</code>، <code>{title}</code>، <code>{film}</code>، <code>{client}</code>، <code>{city}</code>، <code>{location}</code>، <code>{photographer}</code>. الافتراضي <code>{date}_{title}_{seqn}</code>. المتغير الفارغ يسقط مع فاصلته.</li>
+<li><b>فضاء الألوان:</b> <span class="k b">sRGB</span> للويب ولكل برنامج؛ <span class="k b">Display P3</span> و<span class="k b">Rec. 2020</span> أوسع، لبرامج التحرير التي تدير الألوان. الملف <span class="k b">ICC</span> يُكتب داخل الصورة.</li>
+<li><b>البيانات:</b> <span class="k b">EXIF</span> في <span class="k b">JPEG</span> و<span class="k b">XMP</span> في <span class="k b">TIFF</span> (العنوان، المصوّر، الحقوق، المدينة، الفيلم…)، وملف <code>metadata.json</code> اختياري للدفعة.</li>
+<li><b>ما لا يُصدَّر:</b> الإطارات <span class="k b">PASS</span>. وإن تعذّرت قراءة إطار بالدقة الكاملة فلا يُصدَّر ويُذكر في الملخص؛ التطبيق لا يكتب معاينة صغيرة مكانه أبداً.</li>
+<li><b><span class="k b">Export This Frame</span>:</b> يفتح التصدير والإطار الحالي وحده محدَّد.</li>
+</ul>
+<h3>ورقة التلامس <span class="k b">Contact Sheet</span> <span class="k">⇧⌘E</span></h3>
+<figure><img src="img/contact-sheet.jpg" alt="ورقة تلامس داكنة: عنوان المشروع واسم المصوّر، وستة إطارات مرقَّمة بأسمائها"><figcaption>الرول على صفحة واحدة، بالإطارات كما هي مصحَّحة الآن.</figcaption></figure>
+<p>الصفحة <span class="k b">A4</span> أو <span class="k b">A3</span> أو شاشة 16:9، من 2 إلى 12 إطاراً في الصف، خلفية داكنة أو بيضاء، وتحت كل إطار رقمه واسمه أو أحدهما. تُحفظ كـ<span class="k b">PDF</span> واحد أو <span class="k b">JPEG</span>/<span class="k b">PNG</span> لكل صفحة. الرول الطويل يتوزع على صفحات مرقَّمة.</p>
+</section>
+
+<section id="privacy">
+<p class="kicker mono"><i></i>17 · Everything stays local</p>
+<h2>الخصوصية والتحديثات</h2>
+<p>كل شيء يعمل على جهازك. لا حسابات، لا مفاتيح، ولا قياس استخدام. ميزة واحدة فقط تستعمل الشبكة:</p>
+<ul>
+<li><b>التحديثات:</b> عند الفتح يسأل التطبيق <span class="k b">GitHub</span> مرة واحدة عن آخر إصدار. لا يُرسل شيء عنك أو عن صورك. إن وُجد إصدار أحدث ظهر إشعار بثلاثة خيارات: <span class="k b">Download and install</span>، <span class="k b">Later</span>، <span class="k b">Skip this version</span>. لا يُثبَّت شيء بلا موافقتك، والملف يُفحص بحجمه وبصمته <span class="k b">SHA-256</span> قبل التثبيت. الخيار وزر <span class="k b">Check now</span> في نافذة <span class="k b">Keys</span>.</li>
+</ul>
+</section>
+<section id="keys">
+<p class="kicker mono"><i></i>18 · Every key</p>
+<h2>كل الاختصارات</h2>
+<p>على Windows: <span class="k">⌘</span> هو <span class="k">Ctrl</span>، <span class="k">⌥</span> هو <span class="k">Alt</span>، و<span class="k">⇧</span> هو <span class="k">Shift</span>. القائمة نفسها داخل التطبيق بـ<span class="k">F1</span>.</p>
+<div class="scroll"><table>
+<tr><th>اللون</th><th></th></tr>
+<tr><td><span class="k">Q</span> / <span class="k">A</span></td><td>سماوي + / −</td></tr>
+<tr><td><span class="k">W</span> / <span class="k">S</span></td><td>أرجواني + / −</td></tr>
+<tr><td><span class="k">E</span> / <span class="k">D</span></td><td>أصفر + / −</td></tr>
+<tr><td><span class="k">N</span> · <span class="k">⇧N</span></td><td>لاقط الرمادي · مسح النقرات</td></tr>
+<tr><td><span class="k">G</span> · <span class="k">⇧G</span> · <span class="k">⌘G</span></td><td>لاقط الأسود · إزالته · تعميمه على الرول</td></tr>
+<tr><td><span class="k">I</span> · <span class="k">⇧I</span></td><td>منطقة التحليل · إزالتها</td></tr>
+<tr><td><span class="k">B</span> · <span class="k">⇧B</span></td><td>لاقط قاعدة الفيلم · العودة للكشف الآلي</td></tr>
+<tr><th>الكثافة والدرجات</th><th></th></tr>
+<tr><td><span class="k">↑</span> / <span class="k">↓</span></td><td>كثافة + / −</td></tr>
+<tr><td><span class="k">⌥↑</span> / <span class="k">⌥↓</span></td><td>تباين + / −</td></tr>
+<tr><td><span class="k">⌘↑</span> / <span class="k">⌘↓</span></td><td>تشبّع + / −</td></tr>
+<tr><td><span class="k">T</span></td><td>الملف اللوني: <span class="k b">Natural → Flat → S Curve → Print → Cineon</span></td></tr>
+<tr><td><span class="k">U</span></td><td>نافذة الدرجات واللون حسب المنطقة</td></tr>
+<tr><td><span class="k">L</span></td><td><span class="k b">Auto print</span> تشغيل / إطفاء</td></tr>
+<tr><td><span class="k">R</span></td><td>إعادة ضبط الإطار</td></tr>
+<tr><th>الصورة</th><th></th></tr>
+<tr><td><span class="k">←</span> / <span class="k">→</span></td><td>تدوير</td></tr>
+<tr><td><span class="k">J</span></td><td>تدوير آلي لكل الإطارات</td></tr>
+<tr><td><span class="k">M</span></td><td>مرآة</td></tr>
+<tr><td><span class="k">C</span> · <span class="k">⇧C</span> · <span class="k">K</span></td><td>قص آلي للإطار · قص آلي لكل الرول · قص يدوي</td></tr>
+<tr><td><span class="k">X</span></td><td>معاينة القطع</td></tr>
+<tr><td><span class="k">P</span></td><td><span class="k b">Pass</span>: لا يُصدَّر</td></tr>
+<tr><th>العرض والتنقل</th><th></th></tr>
+<tr><td><span class="k">Space</span></td><td>الشبكة ↔ العرض المكبَّر</td></tr>
+<tr><td><span class="k">Z</span></td><td>تكبير 100% / ملء</td></tr>
+<tr><td><span class="k">O</span></td><td>الأصل قبل القلب</td></tr>
+<tr><td><span class="k">Enter</span> · <span class="k">⌘→</span> / <span class="k">⌘←</span></td><td>الإطار التالي / السابق</td></tr>
+<tr><td><span class="k">⇧⌘→</span> / <span class="k">⇧⌘←</span></td><td>ستة إطارات للأمام / للخلف</td></tr>
+<tr><td><span class="k">Esc</span></td><td>العودة للشبكة</td></tr>
+<tr><th>الإعدادات والتصدير</th><th></th></tr>
+<tr><td><span class="k">⌘C</span> / <span class="k">⌘V</span> · <span class="k">⇧⌘V</span></td><td>نسخ / لصق الإعدادات · تحرير الإطار الملصوق عليه</td></tr>
+<tr><td><span class="k">H</span></td><td><span class="k b">Hold</span></td></tr>
+<tr><td><span class="k">⌘Z</span> / <span class="k">⇧⌘Z</span></td><td>تراجع / إعادة</td></tr>
+<tr><td><span class="k">⌘E</span> · <span class="k">⇧⌘E</span></td><td>تصدير · ورقة تلامس</td></tr>
+<tr><td><span class="k">F1</span> · <span class="k">?</span></td><td>هذه القائمة</td></tr>
+<tr><th>المشاريع والكاميرا</th><th></th></tr>
+<tr><td><span class="k">⇧⌘O</span></td><td>المشاريع</td></tr>
+<tr><td><span class="k">⇧⌘K</span></td><td>نافذة الكاميرا</td></tr>
+<tr><td><span class="k">⌘↩</span></td><td>التقاط من أي مكان في التطبيق</td></tr>
+<tr><td><span class="k">Space</span> · <span class="k">Enter</span></td><td>التقاط (داخل نافذة الكاميرا)</td></tr>
+<tr><td>نقرة · نقرة مزدوجة</td><td>تركيز هناك · تكبير هناك (على العرض الحي)</td></tr>
+</table></div>
+</section>
+
+<section id="fix">
+<p class="kicker mono"><i></i>19 · When something is off</p>
+<h2>حل المشاكل</h2>
+<div class="scroll"><table>
+<tr><th>ما تراه</th><th>السبب المرجَّح</th><th>الحل</th></tr>
+<tr><td>الرول كله بلون غريب</td><td>ملف فيلم لا يخص هذا الفيلم أو هذا الضوء، أو قاعدة فيلم التُقطت على غير فيلم صافٍ.</td><td>اقرأ السطر تحت الصورة. <span class="k b">FILM ▸ Automatic</span> يزيل الملف؛ <span class="k b">FILM ▸ Remove film base reference</span> يزيل القاعدة.</td></tr>
+<tr><td>إطار واحد منحرف اللون</td><td>طبيعي: محتواه غالب اللون، أو ضوءه مختلف.</td><td><span class="k">N</span> على شيء محايد، أو المفاتيح، ثم <span class="k">H</span> إن تكرر.</td></tr>
+<tr><td>صبغة في الظلال فقط</td><td>ميل بين الطبقات يزداد نحو طرف الدرجات.</td><td><span class="k">G</span> على أغمق شيء، أو نقرتا <span class="k">N</span> على رمادي فاتح وآخر غامق.</td></tr>
+<tr><td>زوايا أغمق أو ملوّنة</td><td>ضوء غير منتظم أو تعتيم العدسة.</td><td>صوّر الضوء وحده واستعمل <span class="k b">Flat Field</span>.</td></tr>
+<tr><td>إضاءات مسطّحة بلا تفاصيل</td><td>قناة مقطوعة في المسح.</td><td>لا تُسترجع. أعد المسح بتعريض أقل؛ <span class="k b">Auto exposure</span> يضبطه.</td></tr>
+<tr><td>الإطار ساطع أو معتم بسبب سماء أو مصباح</td><td>القياس يقرأ وسط الصورة كله.</td><td><span class="k">I</span> وحدّد الجزء المهم، أو غيّر <span class="k b">METER</span>.</td></tr>
+<tr><td><span class="k b">SHOOT</span> لا يلتقط</td><td>الكاميرا رفضت: بطاقة غائبة، قائمة مفتوحة، وضع فيديو، أو ما زالت تكتب اللقطة السابقة. أو برنامج آخر يمسكها.</td><td>اقرأ سطر الحالة وانقره لفتح السجلّ وابحث عن <span class="k b">FAILED</span>. أغلق برامج الكاميرا الأخرى.</td></tr>
+<tr><td>الكاميرا التقطت ولم يدخل شيء</td><td>لقطة لم يكن أحد ينتظرها.</td><td>تدخل خلال ثوانٍ؛ والقديمة يُسأل عنها عند الاتصال.</td></tr>
+<tr><td>إطار ناقص في التصدير</td><td>عليه <span class="k b">PASS</span>، أو تعذّرت قراءة ملفه الأصلي.</td><td><span class="k">P</span> لإرجاعه، أو أعد الملف لمكانه. الملخص في نهاية التصدير يسمّيه.</td></tr>
+<tr><td>التطبيق لا يُفتح على macOS</td><td>غير موقَّع.</td><td><span class="k b">Open Anyway</span> من إعدادات الخصوصية والأمان.</td></tr>
+<tr><td>بطء أو امتلاء الذاكرة</td><td>إطارات 45 ميغابكسل تحتاج عدة غيغابايتات عند 100%.</td><td>أغلق البرامج الثقيلة وصدّر على دفعات أصغر.</td></tr>
+</table></div>
+<p>عند طلب المساعدة اذكر: رقم الإصدار (أسفل نافذة <span class="k">F1</span>)، النظام، الكاميرا وصيغة الملفات، ما فعلته وما توقعته. ولمشاكل الكاميرا أرفق أسطر السجلّ حول اللقطة الفاشلة.</p>
+</section>
+
+<section id="explain">
+<p class="kicker mono"><i></i>20 · In your own words</p>
+<h2>كيف تشرحه للناس</h2>
+<p class="lead">ثلاثة مستويات من الشرح، حسب من أمامك ووقته.</p>
+<h3>في ثلاثين ثانية</h3>
+<div class="say">«SMneg تطبيق مجاني يحوّل صور النيجاتيف التي تلتقطها بكاميرتك إلى صور جاهزة. يقيس لون الفيلم نفسه بدل أن يخمّنه، ثم تصحّح بمفاتيح بسيطة كما في مختبر الطباعة. وكل شيء يبقى على جهازك.»</div>
+<h3>عرض في دقيقتين</h3>
+<ol class="steps">
+<li><div><b>ابدأ بالنيجاتيف</b>اضغط <span class="k">O</span> على إطار: «هذا ما تراه الكاميرا: ألوان معكوسة وقناع برتقالي».</div></li>
+<li><div><b>أظهر النتيجة</b>اضغط <span class="k">O</span> ثانية: «وهذا ما يخرجه التطبيق وحده، دون أن ألمس شيئاً».</div></li>
+<li><div><b>صحّح أمامهم</b><span class="k">N</span> ونقرة على شيء أبيض، ثم <span class="k">↑</span> مرتين: «نقرة للّون، مفتاح للسطوع».</div></li>
+<li><div><b>عمّم</b><span class="k">H</span>: «والآن الرول كله أخذ التصحيح نفسه».</div></li>
+<li><div><b>أنهِ بالتصدير</b><span class="k">⌘E</span>: «<span class="k b">TIFF</span> 16 بت للأرشيف أو <span class="k b">JPEG</span> للويب، بأسماء وبيانات جاهزة».</div></li>
+</ol>
+<h3>الشرح العميق: أربع أفكار</h3>
+<ul>
+<li><b>الفيلم مقياس لا صورة.</b> النيجاتيف يسجّل الضوء ككثافة صبغة. التطبيق يقرأ هذه الكثافة فوق قاعدة الفيلم، وهذا ما يزيل القناع البرتقالي بدقة.</li>
+<li><b>اللون ملك الرول.</b> توازن الطبقات خاصية الفيلم والضوء والكاميرا، فيُحسب من كل الإطارات معاً. لذلك لا تنحرف صورة غروب نحو الأزرق لمجرد أنها برتقالية.</li>
+<li><b>السطوع ملك الإطار.</b> التعريض والتباين يُضبطان لكل صورة كما تفعل طابعة المختبر، ويمكن قفلهما للرول كله.</li>
+<li><b>أنت تطبع، لا «تفلتر».</b> المفاتيح هي أضواء الطابعة: قيم صغيرة مقروءة، قابلة للنسخ والتراجع.</li>
+</ul>
+<h3>أسئلة ستُطرح عليك</h3>
+<div class="scroll"><table>
+<tr><th>السؤال</th><th>الجواب</th></tr>
+<tr><td>هل أحتاج ماسحاً ضوئياً؟</td><td>لا. كاميرا رقمية، عدسة ماكرو، مصدر ضوء منتظم، وحامل فيلم.</td></tr>
+<tr><td>أي كاميرا؟</td><td>أي كاميرا تصوّر <span class="k b">RAW</span>. التحكم المباشر طُوّر على <span class="k b">Nikon Z 8</span>؛ باقي الكاميرات عبر <span class="k b">gPhoto2</span> وبحسب دعمه لها.</td></tr>
+<tr><td>هل يدعم الأبيض والأسود؟</td><td>نعم. يُكتشف تلقائياً (لا قناع برتقالي) ويُعرض محايداً.</td></tr>
+<tr><td>والسلايد؟</td><td>التطبيق مصمَّم للنيجاتيف.</td></tr>
+<tr><td>هل يغيّر ملفاتي؟</td><td>أبداً. الملفات الأصلية تُقرأ فقط؛ الإعدادات في ملف جانبي داخل المجلد.</td></tr>
+<tr><td>هل الألوان «صحيحة» علمياً؟</td><td>قريبة ومحايدة، ومبنية على قياس. الدقة القصوى تحتاج ملف فيلم من لوحة ألوان مصوَّرة على الفيلم نفسه. والقياس على أهداف حقيقية ما زال قيد العمل.</td></tr>
+<tr><td>كم يكلّف؟</td><td>مجاني ومفتوح المصدر برخصة <span class="k b">Apache 2.0</span>.</td></tr>
+<tr><td>هل يرسل صوري لمكان؟</td><td>لا. الشبكة تُستعمل فقط لسؤال واحد عن آخر إصدار.</td></tr>
+</table></div>
+<div class="note care"><b>ما لا تَعِد به</b>
+<ul>
+<li>واجهة Windows لم تُجرَّب على جهاز حقيقي بعد.</li>
+<li>التطبيقات غير موقَّعة، فيسأل النظام عند أول فتح.</li>
+<li>لا <span class="k b">Adobe RGB</span> ولا <span class="k b">ProPhoto</span> في التصدير حتى الآن.</li>
+<li>التطبيق في مرحلة تجريبية (<span class="k b">beta</span>).</li>
+</ul></div>
+</section>
+
+<section id="words">
+<p class="kicker mono"><i></i>21 · Glossary</p>
+<h2>المصطلحات</h2>
+<div class="scroll"><table>
+<tr><th>المصطلح</th><th>بالإنجليزية</th><th>المعنى</th></tr>
+<tr><td>النيجاتيف</td><td><span class="k b">negative</span></td><td>الفيلم بعد التحميض: الفاتح غامق والألوان معكوسة.</td></tr>
+<tr><td>قاعدة الفيلم</td><td><span class="k b">film base</span></td><td>لون الفيلم حيث لم يصله ضوء.</td></tr>
+<tr><td>القناع البرتقالي</td><td><span class="k b">orange mask</span></td><td>صبغة برتقالية في الأفلام الملوّنة تصحّح عيوب الأصباغ.</td></tr>
+<tr><td>الحافة</td><td><span class="k b">rebate</span></td><td>الشريط غير المعرَّض حول الإطارات وبينها.</td></tr>
+<tr><td>الكثافة</td><td><span class="k b">density</span></td><td>مقدار حجب الفيلم للضوء، على سلّم لوغاريتمي.</td></tr>
+<tr><td>أضواء الطابعة</td><td><span class="k b">printer lights</span></td><td>ضبط السماوي والأرجواني والأصفر كما في المكبّر.</td></tr>
+<tr><td>الطباعة الآلية</td><td><span class="k b">Auto print</span></td><td>ضبط التعريض والتباين لكل إطار آلياً.</td></tr>
+<tr><td>النسخة المسطّحة</td><td><span class="k b">flat master</span></td><td>صورة بتباين المشهد 1:1، للتلوين لاحقاً.</td></tr>
+<tr><td>تسوية الضوء</td><td><span class="k b">flat field</span></td><td>صورة الضوء وحده، لإزالة عدم انتظامه.</td></tr>
+<tr><td>التعريض إلى اليمين</td><td><span class="k b">ETTR</span></td><td>أعلى تعريض ممكن دون قطع.</td></tr>
+<tr><td>القطع</td><td><span class="k b">clipping</span></td><td>قيم تجاوزت حدّ الحسّاس أو الملف وضاعت تفاصيلها.</td></tr>
+<tr><td>ملف الفيلم</td><td><span class="k b">film profile</span></td><td>معايرة فيلم واحد على إعداد مسح واحد.</td></tr>
+<tr><td>التداخل</td><td><span class="k b">crosstalk</span></td><td>قراءة طبقة صبغة شيئاً من لون طبقة أخرى.</td></tr>
+<tr><td>التصوير المربوط</td><td><span class="k b">tethering</span></td><td>التحكم بالكاميرا من الحاسوب عبر الكابل.</td></tr>
+<tr><td>ورقة التلامس</td><td><span class="k b">contact sheet</span></td><td>كل إطارات الرول مصغَّرة على صفحة.</td></tr>
+</table></div>
+</section>
+
+<footer>
+<p>SMneg من إنشاء وتطوير <span class="k b">Said Mrigua</span>، مصوّر من المغرب. الشيفرة برخصة <span class="k b">Apache 2.0</span>. الصور في هذا الدليل من مسوحات صاحبه، محفوظة الحقوق.</p>
+<p>الموقع: <a href="https://smneg.saidmrigua.com/"><span class="k b">smneg.saidmrigua.com</span></a> · الشيفرة: <a href="https://github.com/saidmrigua/SmNeg"><span class="k b">github.com/saidmrigua/SmNeg</span></a></p>
+</footer>
+</main>
+</div>
+</body>
+</html>

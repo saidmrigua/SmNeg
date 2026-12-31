@@ -4,65 +4,72 @@ from __future__ import annotations
 
 import copy
 import dataclasses
-import json
 from collections import OrderedDict
 import os
 import sys
 import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict
-from datetime import datetime
 from pathlib import Path
 from typing import List, Optional
 
 import cv2
 import numpy as np
 from rawpy import LibRawError
-from PySide6.QtCore import QPointF, QProcess, QTimer, Qt, QUrl
-from PySide6.QtGui import QCursor, QDesktopServices, QFont, QKeyEvent
+from PySide6.QtCore import QPointF, QProcess, QThread, QTimer, Qt, QSize
+from PySide6.QtGui import QCursor, QFont, QKeyEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel,
+    QApplication, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QInputDialog,
+    QLabel,
     QMainWindow, QMenu,
-    QMessageBox, QProgressDialog, QPushButton, QSlider, QStackedWidget, QVBoxLayout, QWidget
+    QMessageBox, QProgressDialog, QPushButton, QSizePolicy, QSlider, QStackedWidget, QVBoxLayout, QWidget
 )
 
 from .settings import app_settings
 from .camera_reference import camera_differences, read_camera_reference
-from .capture import (
-    ACCESSIBILITY_REQUIRED, ACCESSIBILITY_SETTINGS, CAPTURE_SCRIPT, NX_TETHER_PATH, SHOOT_SHORTCUT,
-)
-from .crop import ManualCropDialog, apply_crop, reorient, straighten_image
+from .capture import SHOOT_SHORTCUT
+from .crop import ManualCropDialog, apply_crop, straighten_image
 from . import film_profile as fp
+from . import cineon, colour, paper, preview_cache
+from . import tone_curve as tone_adjust      # (engine.tone_curve is the Classic engine's profile curve)
 from . import scientific as sc
+from .gpu import GpuRenderer
+from .tone_dialog import ToneDialog
 from .engine import OfficialFilmEngine, decode_negative, source_max_edge, tone_curve
-from .flat_field import RAW_EXTENSIONS, build_flat_field
-from .export import (
-    TIFF_METADATA_AVAILABLE, ExportDialog, SessionInfoDialog, create_export_folder, format_duration, save_image,
-)
+from .toolbar import (ACCENTS, CONTROL_HEIGHT, ICON, MODE_TEXT, PRIMARIES, SPACE_M, SPACE_S, SPACE_XS, TEXT,
+                      TEXT_QUIET, TRAILING, Choice, FittedButton, FittedLabel, FlowLayout, MenuButton, action_font,
+                      bar_icon, bar_style, button_style, field, field_style, label_width, plain, separator,
+                      setting_font, switch_icon, together)
+from .toolbar import group as bar_group
+from .flat_field import RAW_EXTENSIONS
+from .export import SessionInfoDialog
 from .help import ShortcutsDialog
-from .hot_folder import HotFolder
+from .update_ui import UpdateFlow
 from .models import FrameItem
 from .session import (
-    ENGINES, FRAME_FIELDS, METERS, create_session_folder, load_session, project_path, read_project, save_session, write_project,
+    EDIT_FIELDS, ENGINES, FRAME_FIELDS, METERS, create_session_folder, list_backups, load_session, project_path,
+    read_project, restore_backup, save_session, write_project,
 )
 from .zoom import ZoomDialog
+from . import projects
+from .project_library import ProjectsDialog
+from .tether_panel import CameraWindow
 from .views import EnlargedView, FrameCard, mark_passed
+from .window_pickers import PickersPart
+from .window_film import FilmPart
+from .window_lut import LutPart
+from .window_flat_field import FlatFieldPart
+from .window_import import ImportPart
+from .window_export import ExportPart
+from .window_frame_edit import FrameEditPart
+from .window_common import _DEFAULT, SUPPORTED_EXTS
 
-SUPPORTED_EXTS = tuple(sorted(RAW_EXTENSIONS)) + ('.tif', '.tiff', '.jpg', '.jpeg', '.png')
 ENGINE_LABELS = {"scientific": "Scientific", "classic": "Classic"}
 
 
-def fp_safe_name(name: str) -> str:
-    """File name for a profile: keeps letters, digits, spaces, - and _."""
-    cleaned = "".join(ch if ch.isalnum() or ch in " -_" else "_" for ch in name).strip()
-    return cleaned[:80] or "film_profile"
-_DEFAULT = object()
-
-
-class SMnegWindow(QMainWindow):
+class SMnegWindow(FrameEditPart, ExportPart, ImportPart, FlatFieldPart, LutPart, FilmPart, PickersPart, QMainWindow):
     PAGE_SIZE = 6
-    RESTORE_WORKERS = 2
+    RESTORE_WORKERS = max(2, min(4, (os.cpu_count() or 2) // 2))     # RAW previews decoded at the same time
 
     def __init__(self):
         super().__init__()
@@ -111,20 +118,44 @@ class SMnegWindow(QMainWindow):
         self.zoom_refresh_timer.setInterval(250)
         self.zoom_refresh_timer.timeout.connect(self.start_zoom_job)
         self.restoring_frames = False
+        self.unread_frames = []              # (place, frame) in the session but not readable here: saved as they were
+        self.camera_window = None
+        self.flat_job = None                 # a flat field change in progress (set_flat_field)
+        self.flat_timer = QTimer(self)
+        self.flat_timer.setInterval(30)
+        self.flat_timer.timeout.connect(self.advance_flat_job)
+        # shots from the Camera window, decoding in the background: (path, engine, project folder, future)
+        self.tether_imports = deque()
+        self.tether_import_timer = QTimer(self)
+        self.tether_import_timer.setInterval(30)
+        self.tether_import_timer.timeout.connect(self.finish_tether_imports)
+        self._cover_key = None
         engine = app_settings().value("engine", "scientific", type=str)
         self.engine = engine if engine in ENGINES else "scientific"
         self._roll_cache = None
         self._log_cache = OrderedDict()
+        self.gpu = GpuRenderer()             # the Scientific engine on the graphics processor (window's thread)
+        self.zoom_gpu = None                 # the same for the zoom worker's thread (its own OpenGL context)
+        self._card_signatures = {}           # grid slot -> what its card shows (refresh_grid redraws on change)
+        self._thumb_cache = {}               # id(item) -> (preview, size, reduced preview) for the grid
         self.camera_profile = None          # scientific.CameraProfile (camera + light, from an IT8 target)
         self.film_profile = None            # film_profile.FilmProfile (film + rig, from a chart shot on the film)
+        self.updates = UpdateFlow(self)     # new versions: looked for when SMneg opens (app.main), never in tests
         self.film_profile_path = ""
         self.chart_points = []
         meter = app_settings().value("meter", "frame", type=str)
         self.meter = meter if meter in METERS else "frame"     # how much Auto print follows each frame
-        self.base_reference = None           # film base measured on scans of clear film (the roll's leader)
-        self.base_reference_files = []
+        # A project can hold several rolls of film, scanned one after the other. Each frame knows its roll
+        # (FrameItem.roll), and each roll has its own film base reference and colour model:
+        #   roll_bases[n] = {"base": linear RGB of the clear film, "files": the scans it was measured on,
+        #                    "rect": where on them (picked in the Camera window; None = their centre),
+        #                    "flat": the flat field it was measured through (flat_tag),
+        #                    "live": the same film base on the live view (for the Positive preview), or None}
+        self.roll_bases = {}
+        self.current_roll = 0                # the roll the next frames join
         self.camera_profile_path = ""
         self._camera_matrix = None
+        self._live_look = {"params": None, "roll": None, "count": 0}      # the Positive live view (render_live)
         self.restore_worker = ThreadPoolExecutor(max_workers=self.RESTORE_WORKERS, thread_name_prefix="smneg-restore")
         self.init_ui()
         QTimer.singleShot(50, self.restore_startup)
@@ -136,11 +167,18 @@ class SMnegWindow(QMainWindow):
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(6)
 
+        def tip(button, text):
+            button.setToolTip(text)
+            return button
+
         # Top Bar
         top_bar = QFrame()
-        top_bar.setStyleSheet("background-color: #121415; border-radius: 4px; padding: 4px;")
-        tbl = QHBoxLayout(top_bar)
-        tbl.setContentsMargins(10, 4, 10, 4)
+        top_bar.setObjectName("bar")
+        top_bar.setStyleSheet(bar_style())
+        header = QHBoxLayout(top_bar)
+        header.setContentsMargins(SPACE_M, SPACE_S, SPACE_S, SPACE_S)
+        header.setSpacing(SPACE_S)
+        tbl = header
 
         brand = QLabel("SMneg")
         brand.setFont(QFont("Arial", 14, QFont.Weight.Bold))
@@ -148,28 +186,40 @@ class SMnegWindow(QMainWindow):
         tbl.addWidget(brand)
 
         self.lbl_batch_indicator = QLabel("Batch 1 (Frames 1-6)")
-        self.lbl_batch_indicator.setFont(QFont("Arial", 10))
+        self.lbl_batch_indicator.setFont(setting_font())
         self.lbl_batch_indicator.setStyleSheet("color: #FFB300; margin-left: 8px;")
         tbl.addWidget(self.lbl_batch_indicator)
 
-        tbl.addStretch()
+        # the header's buttons wrap onto another line, to the right, when the window is narrow
+        tools = plain()
+        tbl = FlowLayout(tools, spacing=SPACE_S, line_spacing=SPACE_S, align=Qt.AlignmentFlag.AlignRight)
+        header.addWidget(tools, 1)
 
-        self.lbl_count = QLabel("0 FRAMES")
-        self.lbl_count.setStyleSheet("background: #004D40; color: #80DFAB; padding: 3px 8px; border-radius: 3px;")
+        self.lbl_count = QLabel("0 Frames")
+        self.lbl_count.setFont(setting_font())
+        self.lbl_count.setStyleSheet("background: #12332C; color: #7FD9B0; padding: 4px 8px; border-radius: 4px;")
         tbl.addWidget(self.lbl_count)
 
         self.lbl_feed = QLabel("Semi Mode")
-        self.lbl_feed.setStyleSheet("background: #263238; color: #ECEFF1; padding: 3px 8px; border-radius: 3px;")
+        self.lbl_feed.setFont(setting_font())
+        self.lbl_feed.setStyleSheet("background: #23272C; color: #AEB7BE; padding: 4px 8px; border-radius: 4px;")
         tbl.addWidget(self.lbl_feed)
 
-        btn_load = QPushButton("Select Roll Folder")
-        btn_load.setStyleSheet("background: #0277BD; color: white; padding: 5px 12px; font-weight: bold;")
-        btn_load.clicked.connect(self.select_roll_folder)
-        tbl.addWidget(btn_load)
-        self.btn_session = self.make_btn(tbl, "NEW SESSION", self.new_session, "#006064")
-        self.btn_session_info = self.make_btn(tbl, "SESSION INFO", self.edit_session_info, "#006064")
-        self.btn_hot_folder = QPushButton("HOT FOLDER")
-        self.btn_hot_folder.setStyleSheet(btn_load.styleSheet())
+        tip(self.make_btn(tbl, "Select Roll Folder", self.select_roll_folder, "#37474F"),
+            "Open a folder of scans as a roll")
+        self.btn_projects = self.make_btn(tbl, "Projects [⇧⌘O]", self.open_projects, "#00838F")
+        self.btn_session = self.make_btn(tbl, "New Project", self.new_session, "#37474F")
+        self.btn_session_info = self.make_btn(tbl, "Project Info", self.edit_session_info, "#37474F")
+        self.btn_backups = tip(self.make_btn(tbl, "Backups", self.restore_project_backup, "#37474F", icon="open"),
+                               "Go back to an earlier state of this project: every frame's crop, colour and tone,\n"
+                               "the rolls and their film bases, as they were saved. SMneg keeps a copy every few\n"
+                               "minutes of work and before a save that drops many frames. The scans themselves are\n"
+                               "never touched.")
+        self.btn_hot_folder = MenuButton("Hot Folder")
+        self.btn_hot_folder.setFont(action_font())
+        self.btn_hot_folder.setStyleSheet(button_style("menu"))
+        self.btn_hot_folder.setFixedHeight(CONTROL_HEIGHT)
+        self.btn_hot_folder.setToolTip("Bring in the scans as they arrive in a folder")
         hot_menu = QMenu(self.btn_hot_folder)
         hot_menu.addAction("Choose Nikon folder…", self.choose_hot_folder)
         self.watch_session_action = hot_menu.addAction("Watch the session folder", self.watch_session_folder)
@@ -178,19 +228,26 @@ class SMnegWindow(QMainWindow):
         self.stop_hot_action.setEnabled(False)
         self.btn_hot_folder.setMenu(hot_menu)
         tbl.addWidget(self.btn_hot_folder)
-        self.btn_capture = self.make_btn(tbl, "CAPTURE", self.capture_image, "#006064")
+        self.btn_capture = self.make_btn(tbl, "Capture [⌘↩]", self.capture_image, "#37474F")
         if sys.platform == "darwin":
             self.btn_capture.setToolTip(f"NX Tether · Shoot shortcut {SHOOT_SHORTCUT}")
         else:
             self.btn_capture.setEnabled(False)
             self.btn_capture.setToolTip("Nikon NX Tether capture is only available on macOS.")
 
-        self.make_btn(tbl, "ZOOM 100% [Z]", self.open_zoom, "#37474F")
-        self.btn_flat = self.make_btn(tbl, "FLAT FIELD", self.choose_flat_field, "#37474F")
-        self.make_btn(tbl, "ORIGINAL [O]", self.open_original, "#37474F")
-        self.make_btn(tbl, "? [F1]", self.show_shortcuts, "#37474F")
+        self.btn_camera = self.make_btn(tbl, "Camera [⇧⌘K]", self.open_camera, "#C62828")
+        self.btn_camera.setToolTip("Direct camera control (gPhoto2): settings, live view, shoot into the project.")
+        self.make_btn(tbl, "Zoom [Z]", self.open_zoom, "#37474F").setToolTip("The frame at 100 % (Z)")
+        self.btn_flat = self.make_btn(tbl, "Flat Field", self.choose_flat_field, "#37474F")
+        tip(self.make_btn(tbl, "Original [O]", self.open_original, "#37474F"),
+            "The scan as it is, before the inversion (O)")
+        self.make_btn(tbl, "Keys [F1]", self.show_shortcuts, "#37474F").setToolTip("Every keyboard shortcut (F1)")
 
         layout.addWidget(top_bar)
+        QShortcut(QKeySequence("Ctrl+Shift+O"), self, activated=self.open_projects)
+        QShortcut(QKeySequence("Ctrl+Shift+K"), self, activated=self.open_camera)
+        for keys in ("Ctrl+Return", "Ctrl+Enter"):     # ⌘↩ shoots from anywhere in SMneg
+            QShortcut(QKeySequence(keys), self, activated=self.capture_image)
 
         # QStackedWidget
         self.stack = QStackedWidget()
@@ -220,109 +277,185 @@ class SMnegWindow(QMainWindow):
 
         layout.addWidget(self.stack, stretch=1)
 
-        self.lbl_info = QLabel("")
-        self.lbl_info.setFont(QFont("Consolas", 9))
+        self.lbl_info = FittedLabel("")          # one line that grows with every setting: it never widens the window
+        self.lbl_info.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.lbl_info.setFont(QFont("Menlo", 9))
         self.lbl_info.setStyleSheet("color: #9AA5AB; background: #121415; padding: 4px 10px; border-radius: 3px;")
         layout.addWidget(self.lbl_info)
 
-        # Keypad Panel
+        # ------------------------------------------------------------------ the bar of controls (toolbar.py)
+        # Three groups (printer lights, density and tone, frame) that stay together in the middle of a wide
+        # window and go onto more lines, whole, when the window is narrow: no button is ever squeezed.
+        def row(*widgets):
+            line = QHBoxLayout()
+            line.setSpacing(SPACE_S)
+            for widget in widgets:
+                line.addWidget(widget)
+            return line
+
         self.keypad = QFrame()
-        self.keypad.setStyleSheet("background-color: #141517; border: 1px solid #26282B; border-radius: 4px; padding: 6px;")
-        kpl = QHBoxLayout(self.keypad)
+        self.keypad.setObjectName("bar")
+        self.keypad.setStyleSheet(bar_style())
+        groups = FlowLayout(self.keypad, spacing=SPACE_M, line_spacing=SPACE_M, align=Qt.AlignmentFlag.AlignHCenter)
+        groups.setContentsMargins(SPACE_M, SPACE_S, SPACE_M, SPACE_S + SPACE_XS)
 
-        # CMY Keys
-        cmy_box = QVBoxLayout()
-        lbl_c = QLabel("COLOR BALANCE (PRINTER LIGHTS)")
-        lbl_c.setFont(QFont("Arial", 8, QFont.Weight.Bold))
-        lbl_c.setStyleSheet("color: #888;")
-        cmy_box.addWidget(lbl_c)
-        cmy_r = QHBoxLayout()
-        self.make_btn(cmy_r, "+C [Q]", lambda: self.adjust_color("C", 1), "#006064")
-        self.make_btn(cmy_r, "-C (+R) [A]", lambda: self.adjust_color("C", -1), "#BF360C")
-        self.make_btn(cmy_r, "+M [W]", lambda: self.adjust_color("M", 1), "#880E4F")
-        self.make_btn(cmy_r, "-M (+G) [S]", lambda: self.adjust_color("M", -1), "#1B5E20")
-        self.make_btn(cmy_r, "+Y [E]", lambda: self.adjust_color("Y", 1), "#F57F17")
-        self.make_btn(cmy_r, "-Y (+B) [D]", lambda: self.adjust_color("Y", -1), "#0D47A1")
-        self.make_btn(cmy_r, "CLR COLOR", self.clear_color, "#424242")
-        cmy_box.addLayout(cmy_r)
-        kpl.addLayout(cmy_box)
+        # the six lights as on the keyboard: Q W E add cyan, magenta, yellow; A S D, under them, take them off
+        lights = (("+C [Q]", "C", 1, "#006064", "More cyan in the print (less red)"),
+                  ("+M [W]", "M", 1, "#880E4F", "More magenta in the print (less green)"),
+                  ("+Y [E]", "Y", 1, "#F57F17", "More yellow in the print (less blue)"),
+                  ("-C (+R) [A]", "C", -1, "#BF360C", "Less cyan in the print (more red)"),
+                  ("-M (+G) [S]", "M", -1, "#1B5E20", "Less magenta in the print (more green)"),
+                  ("-Y (+B) [D]", "Y", -1, "#0D47A1", "Less yellow in the print (more blue)"))
+        cmy_grid = QGridLayout()
+        cmy_grid.setHorizontalSpacing(SPACE_S)
+        cmy_grid.setVerticalSpacing(SPACE_S)
+        for place, (text, channel, step, tint, what) in enumerate(lights):
+            button = self.make_btn(None, text, lambda _=False, c=channel, d=step: self.adjust_color(c, d), tint)
+            cmy_grid.addWidget(tip(button, what + ": one printer point"), place // 3, place % 3)
+        cmy_grid.addWidget(tip(self.make_btn(None, "Reset Color", self.clear_color, "#424242"),
+                               "Cyan, magenta and yellow of this frame back to 0"), 0, 3)
+        groups.addWidget(bar_group("PRINTER LIGHTS", cmy_grid))
+        groups.addWidget(separator())
 
-        kpl.addWidget(self.v_sep())
+        self.btn_auto_print = self.make_btn(None, "Auto Print [L]", self.toggle_auto_print, "#00695C", switch=True)
+        self.btn_auto_print.setToolTip(
+            "Scientific engine: automatic print exposure and contrast for each frame, the same for the three\n"
+            "channels (greys stay grey). Off: the flat master (scene contrast 1:1).")
+        density_row = row(
+            tip(self.make_btn(None, "-3D", lambda: self.adjust_density(-3), "#546E7A"), "Darker by 3 density points"),
+            tip(self.make_btn(None, "-1D [↓]", lambda: self.adjust_density(-1), "#455A64"), "Darker by 1 density point"),
+            tip(self.make_btn(None, "0", self.clear_density, "#424242"), "Density of this frame back to 0"),
+            tip(self.make_btn(None, "+1D [↑]", lambda: self.adjust_density(1), "#37474F"), "Lighter by 1 density point"),
+            tip(self.make_btn(None, "+3D", lambda: self.adjust_density(3), "#263238"), "Lighter by 3 density points"),
+            self.btn_auto_print)
+        density_row.addStretch()
 
-        # Density Keys
-        den_box = QVBoxLayout()
-        lbl_d = QLabel("DENSITY (EXPOSURE)")
-        lbl_d.setFont(QFont("Arial", 8, QFont.Weight.Bold))
-        lbl_d.setStyleSheet("color: #888;")
-        den_box.addWidget(lbl_d)
-        den_r = QHBoxLayout()
-        self.make_btn(den_r, "+1D [↑]", lambda: self.adjust_density(1), "#37474F")
-        self.make_btn(den_r, "+3D", lambda: self.adjust_density(3), "#263238")
-        self.make_btn(den_r, "-1D [↓]", lambda: self.adjust_density(-1), "#455A64")
-        self.make_btn(den_r, "-3D", lambda: self.adjust_density(-3), "#546E7A")
-        self.make_btn(den_r, "N (0)", self.clear_density, "#424242")
-        den_box.addLayout(den_r)
-        # labels and menus set their own style: the keypad frame's border and padding would box them in
-        label_style = "color: #888; border: none; padding: 0px; background: transparent;"
-        combo_style = ("QComboBox { background: #26282B; color: white; border: 1px solid #37474F; "
-                       "border-radius: 3px; padding: 3px 8px; }")
-        menu_style = "background: #37474F; color: white; border: 1px solid #111; padding: 5px 10px; font-weight: bold;"
-
-        def row_label(text):
-            label = QLabel(text)
-            label.setFont(QFont("Arial", 8, QFont.Weight.Bold))
-            label.setStyleSheet(label_style)
-            return label
-
-        tone_row = QHBoxLayout()
-        tone_row.addWidget(row_label("TONE"))
-        self.tone_profile = QComboBox()
-        self.tone_profile.addItems(["Natural", "Flat", "S Curve"])
-        self.tone_profile.setStyleSheet(combo_style)
-        self.tone_profile.setMinimumWidth(96)
+        self.tone_profile = Choice()
+        self.tone_profile.setFont(setting_font())
+        self.tone_profile.addItems(list(sc.PROFILES))        # Natural, Flat, S Curve, Print, Cineon
+        self.tone_profile.setStyleSheet(field_style())
+        self.tone_profile.fit(96)                            # as wide as its longest profile's name
+        self.tone_profile.setToolTip("Tone profile of this frame (T)")
         self.tone_profile.activated.connect(self.change_tone_profile)
-        tone_row.addWidget(self.tone_profile)
+        self.btn_curve = self.make_btn(None, "Curve [U]", self.open_tone_dialog, "#37474F", icon="open")
+        self.btn_curve.setToolTip("Opens the tone editor: shadows, highlights, a free curve, colour by tone range (U).")
+        # the LUT's name shows whole when the row has room for it (the row grows with it, up to a limit); only a
+        # longer name is cut, and the tooltip then has all of it
+        self.btn_lut = FittedButton("LUT: None")
+        self.btn_lut.setFont(setting_font())
+        self.btn_lut.setStyleSheet(button_style("field"))
+        self.btn_lut.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.btn_lut.clicked.connect(self.open_lut_menu)
+        self.cineon_cube = None             # the 3D LUT of the Cineon tone profile (cineon.Cube), or None
+        self.cineon_path = ""
+        self.cineon_strength = 100          # how much of the LUT is in the picture, in percent
+        self.restore_lut()
+        tone_field = field("TONE", self.tone_profile)
+        groups.addWidget(bar_group("DENSITY  ·  TONE", density_row, row(tone_field, self.btn_curve, self.btn_lut)))
+        groups.addWidget(separator())
 
-        engine_row = QHBoxLayout()
-        engine_row.addWidget(row_label("ENGINE"))
-        self.engine_box = QComboBox()
-        self.engine_box.setStyleSheet(combo_style)
-        self.engine_box.setMinimumWidth(120)
+        self.btn_hold = self.make_btn(None, "Hold [H]", self.toggle_hold, "#E65100", switch=("#F58A2A", "#14100A"))
+        self.btn_hold.setToolTip("On: this frame's settings are given to every frame after it, and to new ones (H).")
+        self.btn_pass = self.make_btn(None, "Pass [P]", self.toggle_pass, "#B71C1C", switch=("#E5484D", "#FFFFFF"))
+        self.btn_pass.setToolTip("On: this frame is passed over, it is left out of the export (P).")
+        self.btn_undo = self.make_btn(None, "Undo [⌘Z]", self.undo, "#455A64", quiet=True, icon="undo")
+        self.btn_redo = self.make_btn(None, "Redo [⇧⌘Z]", self.redo, "#455A64", quiet=True, icon="redo")
+        groups.addWidget(bar_group(
+            "FRAME",
+            row(tip(self.make_btn(None, "Rotate [←/→]", self.rotate_cw, "#37474F", icon="rotate"),
+                    "Turn this frame a quarter turn (→ clockwise, ← the other way)"),
+                tip(self.make_btn(None, "Auto Rotate [J]", self.auto_rotate_frames, "#37474F"),
+                    "Turn every frame of the project upright, where SMneg is sure of the sky (J)"),
+                tip(self.make_btn(None, "Auto Crop [⇧C]", self.auto_crop_frames, "#37474F"),
+                    "Crop every frame of the project that has no crop yet to its picture, where SMneg finds\n"
+                    "it for sure inside the clear film around it (⇧C or ⇧K). Scientific engine; one undo step.\n"
+                    "C crops this frame alone; C again shows the whole scan."),
+                tip(self.make_btn(None, "Mirror [M]", self.toggle_mirror, "#37474F", icon="mirror"),
+                    "Flip this frame left to right (M)"),
+                self.btn_hold, self.btn_pass,
+                tip(self.make_btn(None, "Prev 6", self.prev_batch_six, "#37474F", quiet=True, icon="prev"),
+                    "The six frames before (⇧⌘←)"),
+                tip(self.make_btn(None, "Next 6", self.next_batch_six, "#37474F", quiet=True, icon="next"),
+                    "The next six frames (⇧⌘→)")),
+            row(self.btn_undo, self.btn_redo,
+                tip(self.make_btn(None, "Manual Crop [K]", self.open_manual_crop, "#37474F", icon="open"),
+                    "Opens the crop editor for this frame (K)"),
+                tip(self.make_btn(None, "Sharpness", self.open_sharpness, "#37474F", icon="open"),
+                    "Opens the sharpness setting of this frame"),
+                tip(self.make_btn(None, "Reset Frame [R]", self.reset_frame, "#424242"),
+                    "Every setting of this frame back to its default: colour, density, tone, crop (R)"),
+                tip(self.make_btn(None, "Export Image [⌘E]", self.export_batch, "#00C853", icon="open"),
+                    "Opens the export of the frames that are not passed (⌘E)"),
+                tip(self.make_btn(None, "Export This Frame", self.export_frame, "#37474F", icon="open"),
+                    "Opens the export with this frame alone ticked"),
+                tip(self.make_btn(None, "Contact Sheet [⇧⌘E]", self.export_contact_sheet, "#37474F", icon="open"),
+                    "The roll's frames as small pictures on one page, as they are graded now: PDF, JPEG\n"
+                    "or PNG (⇧⌘E)"))))
+        layout.addWidget(self.keypad)
+
+        # ------------------------------------------------------------------ the set-up bar: label and field
+        self.engine_box = Choice()
+        self.engine_box.setFont(setting_font())
+        self.engine_box.setStyleSheet(field_style())
         for key in ENGINES:
             self.engine_box.addItem(ENGINE_LABELS[key], key)
         self.engine_box.setToolTip(
             "Scientific: measured film base, density, roll-level neutral balance, sRGB output.\n"
             "Classic: the original SMneg inversion (per-frame auto levels).")
+        self.engine_box.setFixedWidth(self.engine_box.fit(140))
         self.engine_box.activated.connect(self.change_engine)
-        engine_row.addWidget(self.engine_box)
         self.sync_engine_box()
-        self.btn_profile = QPushButton("CAMERA: none")
-        self.btn_profile.setStyleSheet(menu_style)
-        self.btn_profile.setMinimumWidth(150)
+        # two switches of the same family as HOLD and AUTO PRINT (they were check boxes in the system's red)
+        self.chk_gpu = self.make_btn(None, "GPU", None, "#37474F", switch="option")
+        self.chk_gpu.setChecked(app_settings().value("render/gpu", True, type=bool))
+        self.chk_gpu.setToolTip("Draw the previews of the Scientific engine on the graphics processor: the same\n"
+                                "picture as the CPU's, in a few milliseconds. SMneg checks that both agree before\n"
+                                "using it and goes back to the CPU by itself if they do not.")
+        self.chk_gpu.toggled.connect(self.toggle_gpu)
+        self.chk_auto_rotate = self.make_btn(None, "Rotate on import", None, "#37474F", switch="option")
+        self.chk_auto_rotate.setChecked(app_settings().value("auto_rotate", True, type=bool))
+        self.chk_auto_rotate.setToolTip("Turn new frames upright as they come in (a folder, the hot folder, the camera):\n"
+                                        "SMneg looks for clear sky and puts it at the top. Frames without that cue\n"
+                                        "(interiors, grey skies) are left as they are. Auto Rotate (J) does the same\n"
+                                        "for the frames already in the project.")
+        self.chk_auto_rotate.toggled.connect(lambda on: app_settings().setValue("auto_rotate", on))
+        self.chk_auto_crop = self.make_btn(None, "Crop on import", None, "#37474F", switch="option")
+        self.chk_auto_crop.setChecked(app_settings().value("auto_crop_import", False, type=bool))
+        self.chk_auto_crop.setToolTip("Crop new frames to the picture as they come in (a folder, the hot folder, the camera):\n"
+                                      "SMneg finds the picture inside the clear film around it (the rebate, the\n"
+                                      "perforations, the holder) and crops to it. A frame where the picture cannot be\n"
+                                      "told for sure is left whole. Scientific engine; Manual Crop (K) changes or\n"
+                                      "removes the crop of a frame.")
+        self.chk_auto_crop.toggled.connect(lambda on: app_settings().setValue("auto_crop_import", on))
+        self.btn_profile = FittedButton("None")
+        self.btn_profile.setFont(setting_font())
+        self.btn_profile.setStyleSheet(button_style("field"))
+        self.btn_profile.setFixedWidth(170)
+        self.btn_profile.setToolTip("Camera profile (IT8): the scanning camera's colour, measured")
         profile_menu = QMenu(self.btn_profile)
         profile_menu.addAction("Load camera profile (IT8 .json)…", self.choose_camera_profile)
         profile_menu.addAction("No camera profile", lambda: self.set_camera_profile(""))
         self.btn_profile.setMenu(profile_menu)
-        engine_row.addWidget(self.btn_profile)
-        self.btn_film = QPushButton("FILM: auto")
-        self.btn_film.setStyleSheet(menu_style)
-        self.btn_film.setMinimumWidth(150)
+        self.btn_film = FittedButton("Auto")
+        self.btn_film.setFont(setting_font())
+        self.btn_film.setStyleSheet(button_style("field"))
         film_menu = QMenu(self.btn_film)
-        film_menu.addAction("Calibrate from a ColorChecker on this frame…", lambda: self.start_pick("chart"))
+        film_menu.addAction("Calibrate from a colour chart on this frame…", lambda: self.start_pick("chart"))
         film_menu.addAction("Save this roll's colour balance as a film profile…", self.save_roll_balance)
         film_menu.addAction("Load film profile…", self.choose_film_profile)
         film_menu.addAction("Automatic (no film profile)", lambda: self.set_film_profile(""))
         film_menu.addSeparator()
         film_menu.addAction("Film base reference from scans of clear film (leader)…", self.choose_base_reference)
         film_menu.addAction("Remove film base reference", lambda: self.set_base_reference(None))
+        film_menu.addSeparator()
+        film_menu.addAction("New roll starts at this frame", self.split_roll_here)
+        film_menu.addAction("Join this roll with the previous one", self.join_roll_with_previous)
         self.btn_film.setMenu(film_menu)
-        self.btn_film.setToolTip("Film profile: crosstalk, dye balance and contrast measured on a ColorChecker\n"
-                                 "photographed on the film and scanned on this set-up (Scientific engine).")
-        engine_row.addWidget(self.btn_film)
-        engine_row.addWidget(row_label("METER"))
-        self.meter_box = QComboBox()
-        self.meter_box.setStyleSheet(combo_style)
-        self.meter_box.setMinimumWidth(105)
+        self.btn_film.setToolTip(self.FILM_TIP)
+        self.btn_film.setFixedWidth(170)
+        self.meter_box = Choice()
+        self.meter_box.setFont(setting_font())
+        self.meter_box.setStyleSheet(field_style())
         for key, text in (("frame", "Frame"), ("balanced", "Balanced"), ("roll", "Roll lock")):
             self.meter_box.addItem(text, key)
         self.meter_box.setToolTip(
@@ -330,93 +463,148 @@ class SMnegWindow(QMainWindow):
             "Frame: each frame fills black to white on its own (default).\n"
             "Balanced: half frame, half roll.\n"
             "Roll lock: one setting for the whole roll; the same tone prints the same in every frame.")
+        self.meter_box.setFixedWidth(self.meter_box.fit(130))
         self.meter_box.setCurrentIndex(max(0, self.meter_box.findData(self.meter)))
         self.meter_box.activated.connect(self.change_meter)
-        engine_row.addWidget(self.meter_box)
-        engine_row.addStretch()
-        self.btn_auto_print = self.make_btn(tone_row, "AUTO PRINT [L]", self.toggle_auto_print, "#00695C")
-        self.btn_auto_print.setToolTip(
-            "Scientific engine: automatic print exposure and contrast for each frame, the same for the three\n"
-            "channels (greys stay grey). Off: the flat master (scene contrast 1:1).")
-        self.make_btn(tone_row, "RESET [R]", self.reset_frame, "#424242")
-        den_box.addLayout(tone_row)
-        kpl.addLayout(den_box)
-
-        kpl.addWidget(self.v_sep())
-
-        # Operations
-        op_box = QVBoxLayout()
-        lbl_o = QLabel("OPERATIONAL CONTROLS")
-        lbl_o.setFont(QFont("Arial", 8, QFont.Weight.Bold))
-        lbl_o.setStyleSheet("color: #888;")
-        op_box.addWidget(lbl_o)
-        op_r = QHBoxLayout()
-        self.make_btn(op_r, "ROTATE [←/→]", self.rotate_cw, "#00838F")
-        self.make_btn(op_r, "MIRROR [M]", self.toggle_mirror, "#00838F")
-        self.btn_hold = self.make_btn(op_r, "HOLD [H]", self.toggle_hold, "#E65100")
-        self.make_btn(op_r, "PASS [P]", self.toggle_pass, "#B71C1C")
-        self.make_btn(op_r, "◀ PREV 6 [⇧⌘←]", self.prev_batch_six, "#37474F")
-        self.make_btn(op_r, "NEXT 6 [⇧⌘→]", self.next_batch_six, "#2E7D32")
-        edit_r = QHBoxLayout()
-        self.make_btn(edit_r, "UNDO [⌘Z]", self.undo, "#455A64")
-        self.make_btn(edit_r, "REDO [⇧⌘Z]", self.redo, "#455A64")
-        self.make_btn(edit_r, "MANUAL CROP [K]", self.open_manual_crop, "#37474F")
-        self.make_btn(edit_r, "SHARPNESS", self.open_sharpness, "#37474F")
-        self.make_btn(edit_r, "EXPORT PIC [⌘E]", self.export_batch, "#00C853")
-        op_box.addLayout(op_r)
-        op_box.addLayout(edit_r)
-        kpl.addLayout(op_box)
-
-        layout.addWidget(self.keypad)
-
-        self.btn_grey_pick = self.make_btn(engine_row, "GREY PICK [N]", lambda: self.start_pick("grey"), "#37474F")
+        self.btn_grey_pick = self.make_btn(None, "Grey Pick [N]", lambda: self.start_pick("grey"), "#37474F")
         self.btn_grey_pick.setToolTip("Click something that should be neutral grey: sets C and Y (Scientific engine)")
-        self.btn_base_pick = self.make_btn(engine_row, "BASE PICK [B]", lambda: self.start_pick("base"), "#37474F")
+        self.btn_black_pick = self.make_btn(None, "Black Pick [G]", lambda: self.start_pick("black"), "#37474F")
+        self.btn_black_pick.setToolTip("Click the darkest thing in the picture: it becomes a neutral black, each colour\n"
+                                       "on its own, as the black eyedropper of a curves tool does (Scientific engine).\n"
+                                       "⌘G gives this frame's black to every frame of its roll; ⇧G removes it.")
+        self.btn_area_pick = self.make_btn(None, "Area Pick [I]", lambda: self.start_pick("area"), "#37474F")
+        self.btn_area_pick.setToolTip("The analysis area: click two opposite corners around the part of the picture\n"
+                                      "that matters. The frame's exposure and contrast are then read from it alone\n"
+                                      "(not from a bright sky or a lamp beside it); the picture is not cropped.\n"
+                                      "Works with Auto print and the Frame or Balanced meter. ⇧I removes it.")
+        self.btn_base_pick = self.make_btn(None, "Base Pick [B]", lambda: self.start_pick("base"), "#37474F")
         self.btn_base_pick.setToolTip("Click the clear film between frames (rebate): sets the film base for the roll.\n"
                                       "⇧B returns to automatic detection.")
-        # set-up bar: what the roll is rendered with (engine, profiles, meter); full window width
         self.setup_bar = QFrame()
-        self.setup_bar.setStyleSheet("background-color: #141517; border: 1px solid #26282B; border-radius: 4px;")
-        engine_row.setContentsMargins(8, 4, 8, 4)
-        self.setup_bar.setLayout(engine_row)
+        self.setup_bar.setObjectName("bar")
+        self.setup_bar.setStyleSheet(bar_style())
+        setup = FlowLayout(self.setup_bar, spacing=SPACE_M, line_spacing=SPACE_S, align=Qt.AlignmentFlag.AlignHCenter)
+        setup.setContentsMargins(SPACE_M, SPACE_S, SPACE_M, SPACE_S)
+        for piece in (field("ENGINE", self.engine_box), together(self.chk_gpu, self.chk_auto_rotate, self.chk_auto_crop),
+                      field("CAMERA", self.btn_profile), field("FILM", self.btn_film), field("METER", self.meter_box),
+                      together(self.btn_grey_pick, self.btn_black_pick, self.btn_area_pick, self.btn_base_pick)):
+            setup.addWidget(piece)
         layout.addWidget(self.setup_bar)
 
-        # buttons and combos never take focus, so Space and the arrow keys always reach the keyboard handler
+        # Pictures' buttons never take focus, so Space and the arrow keys always reach the keyboard handler. The
+        # bars' controls take it from the Tab key only (never from a click): the bars can be walked with the
+        # keyboard, a bright outline shows where you are, and Escape gives the keys back to the pictures.
         for kind in (QPushButton, QComboBox):
             for widget in self.findChildren(kind):
                 widget.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        for bar in (top_bar, self.keypad, self.setup_bar):
+            for kind in (QPushButton, QComboBox):
+                for widget in bar.findChildren(kind):
+                    widget.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+                    widget.setFixedHeight(CONTROL_HEIGHT)
+                    if kind is QPushButton and not widget.accessibleName():
+                        widget.setAccessibleName(widget.text())
+        for widget in self.findChildren(QPushButton):
+            key = widget.property("key")
+            if key and f"({key})" not in widget.toolTip() and f"[{key}]" not in widget.toolTip():
+                widget.setToolTip((widget.toolTip() + "\n" if widget.toolTip() else "") + f"Key: {key}")
+        for bar in (top_bar, self.keypad, self.setup_bar):       # what a control does, for a screen reader too
+            for widget in bar.findChildren(QPushButton):
+                widget.setAccessibleDescription(widget.toolTip())
+        # texts that change while you work keep the room of their longest form: nothing moves when they do
+        for widget, longest in ((self.btn_flat, "Flat Field · On"), (self.btn_hot_folder, "Hot Folder · On"),
+                                (self.lbl_count, "888 Frames"), (self.lbl_feed, "Hot Folder"),
+                                (self.lbl_batch_indicator, "Batch 88 (Frames 888-888)")):
+            shown = widget.text()
+            widget.setText(longest)
+            width = label_width(widget) if isinstance(widget, QPushButton) else widget.sizeHint().width()
+            widget.setFixedWidth(width)
+            widget.setText(shown)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setFocus()
 
-    def make_btn(self, layout: QHBoxLayout, text: str, cb, color: str) -> QPushButton:
+    def app_settings(self):
+        """The settings, asked for through this module: the parts of the window in their own modules use this."""
+        return app_settings()
+
+    def make_btn(self, layout, text: str, cb, color: str, quiet: bool = False, icon: str = "",
+                 switch=False) -> QPushButton:
+        """A bar's button. "Hold [H]": the button says Hold and its key shows when the pointer rests on it.
+        ``quiet``: history and navigation. ``icon``: a drawn sign (toolbar.bar_icon); "open" marks a button that
+        opens an editor or a dialog. ``switch``: it stays on or off (True, (fill, text) for its own colour when
+        on, or "option" for a preference) and carries a ring / tick; its state always follows the application
+        (``sync_switches``), never the click alone."""
+        text, _, key = text.partition(" [")
         btn = QPushButton(text)
-        btn.setFont(QFont("Arial", 9, QFont.Weight.Bold))
-        btn.setStyleSheet(f"background-color: {color}; color: white; border: 1px solid #111; padding: 6px 10px; border-radius: 3px;")
-        btn.clicked.connect(cb)
-        layout.addWidget(btn)
+        if key:
+            btn.setProperty("key", key.rstrip("]"))
+        primary = color in PRIMARIES
+        role = "option" if switch == "option" else "quiet" if quiet else "primary" if primary else "secondary"
+        btn.setFont(setting_font() if role == "option" else action_font())
+        btn.setStyleSheet(button_style(role, ACCENTS.get(color), switch if isinstance(switch, tuple) else None))
+        btn.setFixedHeight(CONTROL_HEIGHT)
+        btn.setIconSize(QSize(ICON, ICON))
+        if switch:
+            btn.setCheckable(True)
+            btn.setIcon(switch_icon(switch[1] if isinstance(switch, tuple) else
+                                    "#8FCFC5" if switch == "option" else MODE_TEXT))
+        elif icon:
+            btn.setIcon(bar_icon(icon, "#FFFFFF" if primary else TEXT_QUIET if quiet or icon == "open" else TEXT))
+            if icon in TRAILING:                    # its sign after the words
+                btn.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        btn.setMinimumWidth(label_width(btn))        # its whole label, always: a button is never cut
+        if cb is not None:
+            btn.clicked.connect(cb)
+            if switch:
+                btn.clicked.connect(self.sync_switches)
+        if layout is not None:
+            layout.addWidget(btn)
         return btn
+
+    def sync_switches(self, *_):
+        """HOLD, PASS and AUTO PRINT show what the application holds, whatever was clicked (a click on PASS
+        with no frame open changes nothing, and the button says so)."""
+        item = self.current_item()
+        self.btn_auto_print.setChecked(item is None or item.auto_print)
+        self.btn_pass.setChecked(item is not None and item.is_passed)
+        self.btn_hold.setChecked(self.held_settings is not None)
 
     def v_sep(self) -> QFrame:
         sep = QFrame()
-        sep.setFrameShape(QFrame.Shape.VLine)
-        sep.setFrameShadow(QFrame.Shadow.Sunken)
-        sep.setStyleSheet("color: #333;")
+        sep.setFixedWidth(1)
+        sep.setStyleSheet("background: #3A4047; border: none;")
         return sep
 
     def render_item(self, item: FrameItem) -> np.ndarray:
         return self.render_frame(item, item.base_positive, show_clipping=item.show_clipping)
 
     def render_frame(self, item, base_positive, *, show_clipping=False, edit_crop=False, output_16bit=False,
-                     params=None):
+                     params=None, space="sRGB"):
+        """The frame as a positive, encoded in ``space`` (sRGB on screen; exports may ask Display P3 or Rec. 2020)."""
         if self.engine == "scientific":
             params = params or self.frame_params(item)
-            rendered = sc.render(
-                None, params, log_e=self.log_exposure(item, base_positive, params),
+            options = dict(
                 camera_matrix=self._camera_matrix,
                 cyan=item.cyan, magenta=item.magenta, yellow=item.yellow, density=item.density,
                 contrast=item.contrast, saturation=item.saturation, profile=item.tone_profile,
                 rotation=item.rotation, mirror=item.mirror,
                 auto_crop=item.auto_crop and item.manual_crop is None and not edit_crop,
-                show_clipping=show_clipping and not output_16bit, output_float=output_16bit,
+                show_clipping=show_clipping and not output_16bit,
+                curve=tone_adjust.light_lut(item.shadows, item.highlights, item.curve, item.balance, item.skin,
+                                            item.black),
             )
+            if item.tone_profile == cineon.NAME:      # film-scanner log values, shown through the chosen 3D LUT
+                options["cube"] = self.cineon_cube
+                options["cube_strength"] = self.cineon_strength / 100.0
+            rendered = None
+            renderer = self.gpu_renderer()
+            if renderer is not None:            # the same picture, drawn by the graphics processor
+                rendered = renderer.render(base_positive, params, space=space, output_float=output_16bit, **options)
+                if rendered is None and renderer.failed and renderer is self.gpu:
+                    self.gpu_off(renderer.failed)
+            if rendered is None:
+                rendered = sc.render(None, params, log_e=self.log_exposure(item, base_positive, params),
+                                     output_float=output_16bit, space=space, **options)
             if not edit_crop:
                 rendered = straighten_image(rendered, item.straighten)
             rendered = self.sharpen(rendered, item.sharpness)
@@ -429,8 +617,11 @@ class SMnegWindow(QMainWindow):
                 np.rint(rendered, out=rendered)
                 return rendered.astype(np.uint16)
             return rendered
+        printed = item.tone_profile == paper.NAME        # Print: the channels are the RA-4 paper's light
         if output_16bit:
-            return self.render_frame_16bit(item, base_positive)
+            toned = tone_adjust.through_display(self.render_frame_16bit(item, base_positive), item.shadows,
+                                               item.highlights, item.curve, item.balance, item.skin)
+            return colour.convert_encoded(toned, space, printed)
         rendered = OfficialFilmEngine.apply_pipeline(
             base_positive=base_positive,
             cyan_points=item.cyan,
@@ -442,14 +633,19 @@ class SMnegWindow(QMainWindow):
             rotation=item.rotation,
             mirror=item.mirror,
             auto_crop=item.auto_crop and item.manual_crop is None and not edit_crop,
-            show_clipping=show_clipping and item.tone_profile == "Natural",
+            show_clipping=show_clipping and item.tone_profile in ("Natural", cineon.NAME),
         )
-        if item.tone_profile != "Natural":
+        if item.tone_profile not in ("Natural", cineon.NAME):      # Cineon belongs to the Scientific engine
             curve = tone_curve(np.linspace(0, 1, 256), item.tone_profile)
             rendered = cv2.LUT(rendered, np.rint(curve * 255).astype(np.uint8))
+            rendered = tone_adjust.through_display(rendered, item.shadows, item.highlights, item.curve, item.balance, item.skin)
+            rendered = colour.convert_encoded(rendered, space, printed)
             if show_clipping:
                 rendered[np.all(rendered >= 250, axis=-1)] = [255, 0, 0]
                 rendered[np.all(rendered <= 5, axis=-1)] = [0, 0, 255]
+        else:
+            rendered = tone_adjust.through_display(rendered, item.shadows, item.highlights, item.curve, item.balance, item.skin)
+            rendered = colour.convert_encoded(rendered, space)
         if not edit_crop:
             rendered = straighten_image(rendered, item.straighten)
         rendered = self.sharpen(rendered, item.sharpness)
@@ -476,24 +672,71 @@ class SMnegWindow(QMainWindow):
 
     def stats_for(self, item):
         """Frame statistics, with the film base the user picked (if any) instead of the detected one."""
-        stats = self.ensure_stats(item)
+        stats = self.area_stats(item)
         if stats is None or item.base_pick is None:
             return stats
         return dataclasses.replace(stats, base=np.asarray(item.base_pick, np.float32), source="picked")
 
-    def roll(self):
-        """Film base, dye balance and exposure reference shared by every frame of the roll."""
-        key = tuple((id(self.ensure_stats(item)), tuple(item.base_pick) if item.base_pick else None)
-                    for item in self.items)
-        if self._roll_cache is None or self._roll_cache[0] != key:
-            stats = [self.stats_for(item) for item in self.items]
-            self._roll_cache = (key, sc.roll_model([s for s in stats if s is not None], self.film_profile,
-                                                   self.base_reference))
-        return self._roll_cache[1]
+    def area_stats(self, item):
+        """A frame's statistics read from its analysis area, when it has one: the tones are those of that part
+        of the picture, the film base stays the scan's. Kept until the area or the scan changes."""
+        stats = self.ensure_stats(item)
+        if stats is None or not item.analysis or item.base_positive is None:
+            return stats
+        kept = self.__dict__.setdefault("_area_stats", {})
+        key = (id(stats), tuple(item.analysis))
+        hit = kept.get(id(item))
+        if hit is None or hit[0] != key:
+            read = sc.frame_stats(item.base_positive, base=stats.base, area=item.analysis)
+            hit = (key, dataclasses.replace(read, source=stats.source))
+            kept[id(item)] = hit
+        return hit[1]
+
+    def roll(self, number=None):
+        """Film base, dye balance and exposure reference shared by every frame of a roll (``number``; None: the
+        roll of the selected frame). Each roll of the project has its own, from its own frames and film base."""
+        number = self.active_roll() if number is None else number
+        items = [item for item in self.items if item.roll == number]
+        base = self.roll_base(number)
+        key = (tuple((id(self.ensure_stats(item)), tuple(item.base_pick) if item.base_pick else None,
+                      tuple(item.analysis) if item.analysis else None)
+                     for item in items), None if base is None else base.tobytes())
+        cache = self._roll_cache if isinstance(self._roll_cache, dict) else {}
+        hit = cache.get(number)
+        if hit is None or hit[0] != key:
+            stats = [self.stats_for(item) for item in items]
+            hit = (key, sc.roll_model([s for s in stats if s is not None], self.film_profile, base))
+            cache[number] = hit
+            self.check_roll(number, hit[1], base, [s for s in stats if s is not None])
+        self._roll_cache = cache
+        return hit[1]
+
+    def check_roll(self, number, model, base, stats):
+        """Said once, when a roll is first worked out: its film base reference was overruled by the frames, or its
+        film profile was made from a chart that was not read. Both colour every frame of the roll without a sign."""
+        told = self.__dict__.setdefault("_roll_notices", set())
+        notices = []
+        if model is not None and model.reference_off and base is not None:
+            mark = ("base", number, base.tobytes())
+            if mark not in told:
+                told.add(mark)
+                notices.append(f"Roll {number + 1}: its film base reference is not the film at the frames' edges "
+                               "(measured on a picture?), so the frames' own base is used. Pick the film base "
+                               "again, or remove the reference (FILM menu).")
+        colour = [s for s in stats if not s.mono]
+        if colour and self.film_profile is not None and fp.chart_not_read(self.film_profile):
+            mark = ("chart", number, self.film_profile_path)
+            if mark not in told:
+                told.add(mark)
+                notices.append(f"The chart behind film profile \"{self.film_profile.name}\" was not read (error "
+                               f"{self.film_profile.delta_e_after:.1f}, a chart that is read gives less than 5): it "
+                               "takes the colour out of the pictures (FILM menu: Automatic, or another profile).")
+        if notices:                              # this may run on a worker thread: say it from the window's own
+            QTimer.singleShot(0, self, lambda: self.statusBar().showMessage("  ·  ".join(notices), 30000))
 
     def frame_params(self, item):
         stats = self.stats_for(item)
-        roll = self.roll() if any(other is item for other in self.items) else None
+        roll = self.roll(item.roll) if any(other is item for other in self.items) else None
         params = sc.frame_params(stats, roll or sc.roll_model([stats], self.film_profile), self.film_profile,
                                  auto_print=bool(getattr(item, "auto_print", True)),
                                  meter=sc.METER_STRENGTHS[self.meter], grey_picks=item.grey_picks)
@@ -514,6 +757,43 @@ class SMnegWindow(QMainWindow):
         return {"anchor": float(params.anchor),
                 "bounds": None if params.bounds is None else np.asarray(params.bounds, float).tolist(),
                 "balance": None if params.balance is None else [float(v) for v in params.balance]}
+
+    # ---- graphics processor
+    def gpu_renderer(self):
+        """The GPU renderer when it may be used: switched on, on the window's own thread (an OpenGL context
+        belongs to one thread: zoom and export render on theirs, with the CPU), and proven equal to the CPU."""
+        if QThread.currentThread() is not self.thread():
+            # the zoom worker: its own renderer, made for it once the window's has proved itself
+            usable = self.zoom_gpu is not None and not self.zoom_gpu.failed and self.chk_gpu.isChecked()
+            return self.zoom_gpu if usable else None
+        if not self.chk_gpu.isChecked():
+            return None
+        if self.gpu.failed:
+            self.gpu_off(self.gpu.failed)
+            return None
+        if not self.gpu.checked:
+            if self.gpu.self_check():
+                self.statusBar().showMessage(f"Previews are drawn on the GPU ({self.gpu.name}).", 8000)
+            else:
+                self.gpu_off(self.gpu.failed)
+                return None
+        return self.gpu
+
+    def gpu_off(self, reason):
+        """The GPU cannot be used (no OpenGL, a mismatch with the CPU, a driver error): the CPU from now on."""
+        self.chk_gpu.blockSignals(True)
+        self.chk_gpu.setChecked(False)
+        self.chk_gpu.blockSignals(False)
+        self.chk_gpu.setEnabled(False)
+        self.chk_gpu.setToolTip(f"The GPU is not used: {reason}.\nPreviews are drawn on the CPU.")
+        self.statusBar().showMessage(f"GPU not used ({reason}): previews are drawn on the CPU.", 12000)
+
+    def toggle_gpu(self, on):
+        app_settings().setValue("render/gpu", bool(on))
+        self._card_signatures.clear()
+        self.refresh_current_view()
+        if not on:
+            self.statusBar().showMessage("Previews are drawn on the CPU.", 5000)
 
     def log_exposure(self, item, values, params):
         """Inversion of the preview, cached for the frames on screen (keys only change the look-up)."""
@@ -580,341 +860,12 @@ class SMnegWindow(QMainWindow):
     # ==========================================================================
     PICK_RADIUS = 0.004          # half-size of the sampled square, fraction of the long side
 
-    def start_pick(self, kind):
-        item = self.current_item()
-        if item is None:
-            return
-        if self.engine != "scientific":
-            QMessageBox.information(self, "Pickers", "The grey and film-base pickers need the Scientific engine "
-                                                     "(ENGINE menu).")
-            return
-        if self.stack.currentIndex() == 0:
-            self.switch_to_large_view(self.current_idx)
-        self.pick_kind = kind
-        self.chart_points = []
-        self.large_preview.canvas.set_pick_mode(True)
-        if kind == "chart":
-            self.statusBar().showMessage(
-                "Click the centres of the 4 corner patches of the ColorChecker (dark skin, bluish green, white, "
-                "black), in any order  ·  1/4  ·  Esc cancels")
-            return
-        what = ("a neutral grey or white (not clipped, not deep shadow)" if kind == "grey"
-                else "the clear film between the frames (rebate), not the bare light")
-        self.statusBar().showMessage(f"Click {what}  ·  Esc cancels")
-
-    def cancel_pick(self):
-        self.pick_kind = None
-        self.large_preview.canvas.set_pick_mode(False)
-        self.statusBar().showMessage("Pick cancelled", 2000)
-
-    def source_point(self, item, u, v):
-        """Point (u, v, 0..1) of the displayed frame -> (x, y) pixel of the scan (item.base_positive).
-
-        A grid of source coordinates goes through exactly the geometry of the rendering
-        (mirror, rotation, auto-crop, straighten, manual crop), so the mapping cannot drift from it."""
-        h, w = item.base_positive.shape[:2]
-        ys, xs = np.mgrid[0:h, 0:w].astype(np.float32)
-        grid = np.dstack([xs, ys, np.zeros_like(xs)])
-        if item.mirror:
-            grid = np.fliplr(grid)
-        steps = (item.rotation % 360) // 90
-        if steps:
-            grid = np.rot90(grid, -steps)
-        if item.auto_crop and item.manual_crop is None:
-            gh, gw = grid.shape[:2]
-            grid = grid[int(gh * 0.05):int(gh * 0.95), int(gw * 0.05):int(gw * 0.95)]
-        grid = apply_crop(straighten_image(np.ascontiguousarray(grid), item.straighten), item.manual_crop)
-        gh, gw = grid.shape[:2]
-        x, y = grid[min(gh - 1, int(v * gh)), min(gw - 1, int(u * gw)), :2]
-        return int(np.clip(round(float(x)), 0, w - 1)), int(np.clip(round(float(y)), 0, h - 1))
-
-    def pick_region(self, item, x, y):
-        h, w = item.base_positive.shape[:2]
-        r = max(2, round(self.PICK_RADIUS * max(h, w)))
-        return slice(max(0, y - r), min(h, y + r + 1)), slice(max(0, x - r), min(w, x + r + 1))
-
-    def on_point_picked(self, u, v):
-        kind, self.pick_kind = self.pick_kind, None
-        item = self.current_item()
-        if kind is None or item is None or self.engine != "scientific":
-            return
-        x, y = self.source_point(item, u, v)
-        if kind == "chart":
-            self.chart_points.append((x, y))
-            if len(self.chart_points) < 4:
-                self.pick_kind = "chart"
-                self.large_preview.canvas.set_pick_mode(True)
-                self.statusBar().showMessage(
-                    f"Corner patch {len(self.chart_points) + 1}/4 of the ColorChecker  ·  Esc cancels")
-                return
-            points, self.chart_points = self.chart_points, []
-            self.calibrate_film_from_chart(item, points)
-            return
-        region = self.pick_region(item, x, y)
-        if kind == "grey":
-            self.apply_grey_pick(item, region)
-        else:
-            self.apply_base_pick(item, region)
-
-    def apply_grey_pick(self, item, region):
-        values = item.base_positive[region]
-        params = self.frame_params(item)
-        level = sc.region_log_exposure(item.base_positive, params, region)
-        if values.max() >= sc.SATURATED or level[1] < -1.6 or level[1] > 1.2:
-            self.statusBar().showMessage("Pick a mid-tone grey: this point is clipped, too dark or too bright.", 6000)
-            return
-        picked = [float(v) for v in np.median(values.reshape(-1, 3), axis=0)]
-        picks = ((item.grey_picks or []) + [picked])[-self.MAX_GREY_PICKS:]
-        self.begin_edit()
-        if len(picks) == 1:      # one grey: an offset, shown on the C and Y keys
-            cyan, magenta, yellow = sc.neutral_points(item.base_positive, params, region, item.magenta)
-            clipped = any(abs(value) > 50 for value in (cyan, yellow))
-            item.cyan, item.yellow = max(-50, min(50, cyan)), max(-50, min(50, yellow))
-            item.grey_picks = picks
-            self.refresh_current_view()
-            message = (f"Grey set: C{item.cyan:+d} M{item.magenta:+d} Y{item.yellow:+d}"
-                       + ("  (limited to ±50)" if clipped else "")
-                       + "  ·  N on a lighter or darker grey also corrects highlights and shadows")
-        else:                    # several greys: offset and tilt of the red and blue layers (not on the keys)
-            if len(item.grey_picks or []) < 2:      # the first pick sat on the C and Y keys: now in the balance
-                item.cyan = item.yellow = item.magenta
-            item.grey_picks = picks                 # later picks keep the keys: trims made by hand since
-            balance = self.frame_params(item).balance
-            self.refresh_current_view()
-            tilted = balance is not None and (abs(balance[0] - 1) > 1e-6 or abs(balance[2] - 1) > 1e-6)
-            message = (f"{len(picks)} greys: balance and tilt set (R ×{balance[0]:.3f}, B ×{balance[2]:.3f})" if tilted
-                       else f"{len(picks)} greys of similar brightness: balance set; pick a much lighter or darker "
-                            "grey to correct the tilt")
-            message += "  ·  ⇧N clears the grey picks"
-        self.statusBar().showMessage(message, 8000)
-
-    MAX_GREY_PICKS = 5
-
-    def clear_grey_picks(self):
-        item = self.current_item()
-        if item is None or not item.grey_picks:
-            return
-        self.begin_edit()
-        item.grey_picks = None
-        item.cyan = item.yellow = item.magenta
-        self.refresh_current_view()
-        self.statusBar().showMessage("Grey picks cleared", 4000)
-
-    def release_print_lock(self):
-        """Back to the frame's own metering after settings were pasted on it."""
-        item = self.current_item()
-        if item is None or not item.print_lock:
-            return
-        self.begin_edit()
-        item.print_lock = None
-        self.refresh_current_view()
-        self.statusBar().showMessage("Pasted print settings released: the frame is metered on its own again", 5000)
-
-    def apply_base_pick(self, item, region):
-        values = item.base_positive[region].reshape(-1, 3)
-        if values.max() >= sc.SATURATED:
-            self.statusBar().showMessage("This point is clipped (bare light?). Pick the clear film instead.", 6000)
-            return
-        base = np.median(values, axis=0)
-        orange = np.log10(base[2]) - np.log10(base[0])
-        stats = self.ensure_stats(item)
-        mono = stats is not None and stats.mono
-        frame = np.log10(np.clip(item.base_positive.reshape(-1, 3), 1e-5, None))
-        film = frame[frame.max(-1) < np.log10(sc.SATURATED)]
-        if not mono:   # compare with film only: bare light (no orange mask) is always clearer
-            film = film[np.abs((film[:, 2] - film[:, 0]) - orange) < 0.35]
-        clearer = np.mean(np.all(film > np.log10(base) + 0.03, axis=-1)) if len(film) else 0.0
-        if clearer > 0.01 or (not mono and orange > -0.15):
-            reason = ("Parts of the film are clearer than this point" if clearer > 0.01
-                      else "This point has no orange mask (bare light?)")
-            if QMessageBox.question(self, "Film base", f"{reason}. Use it as the film base anyway?") \
-                    != QMessageBox.StandardButton.Yes:
-                return
-        self.begin_edit()
-        item.base_pick = [float(v) for v in base]
-        self.refresh_current_view()
-        self.statusBar().showMessage(
-            "Film base set from this frame: used here and for the frames of the roll without a visible rebate "
-            "(⇧B = automatic).", 8000)
-
     # ==========================================================================
-    # FILM PROFILE (ColorChecker photographed on the film: crosstalk, dye balance, contrast)
+    # FILM PROFILE (a colour chart photographed on the film: crosstalk, dye balance, contrast)
     # ==========================================================================
-    @staticmethod
-    def film_profile_dir() -> Path:
-        return Path.home() / "Documents" / "SmNeg" / "film_profiles"
-
-    def calibrate_film_from_chart(self, item, points):
-        raw = item.base_positive                               # linear scan (the profile acts at render only)
-        if item.base_pick is not None:
-            base, origin = np.asarray(item.base_pick, float), "picked"
-        else:
-            base, origin = sc.estimate_base(raw)
-        quad = fp._order_quad(points)
-        sides = np.linalg.norm(quad - np.roll(quad, -1, axis=0), axis=1)
-        radius = max(2.0, 0.22 * float(np.min(sides)) / (fp.ROWS - 1))
-        _, patches = fp.best_layout(raw, points, base, radius)
-        if np.any(patches.max(1) >= sc.SATURATED):
-            QMessageBox.warning(self, "Film calibration", "Some patches are clipped in the scan. Scan with less "
-                                                           "exposure (or flat field) and retry.")
-            return
-        film = self.session_info.get("film", "") if isinstance(self.session_info, dict) else ""
-        default = f"{film or 'Film'} {datetime.now():%Y-%m-%d}"
-        profile = fp.fit_film_profile(patches, base, name=default)
-        note = "" if origin in ("rebate", "picked") else (
-            "\n\nNote: no rebate was found on this frame; the film base was estimated. Pick it with B "
-            "for a more precise calibration.")
-        text = (f"Chart colour error (CIEDE2000, mean of 24 patches):\n"
-                f"   without crosstalk correction: {profile.delta_e_before:.2f}\n"
-                f"   with the calibrated profile:  {profile.delta_e_after:.2f}\n"
-                f"Grey patches chroma: {profile.grey_chroma_after:.2f}\n"
-                f"Film contrast (gamma): {profile.gamma:.3f}{note}\n\nName of the film profile:")
-        name, ok = QInputDialog.getText(self, "Film calibration", text, text=default)
-        if not ok or not name.strip():
-            return
-        profile.name = name.strip()
-        profile.source = Path(item.path).name
-        path = self.film_profile_dir() / (fp_safe_name(profile.name) + ".json")
-        try:
-            profile.save(path)
-        except OSError as error:
-            QMessageBox.warning(self, "Film calibration", f"Unable to save the profile: {error}")
-            return
-        self.set_film_profile(str(path))
-
-    MIN_BALANCE_FRAMES = 6
-
-    def save_roll_balance(self):
-        """Keep the dye balance measured on this roll, to reuse it on short rolls or single frames of the
-        same film scanned on the same set-up (a balance estimated on one frame alone is much less reliable)."""
-        if self.engine != "scientific":
-            QMessageBox.information(self, "Film profile", "The roll balance belongs to the Scientific engine.")
-            return
-        stats = [s for s in (self.stats_for(item) for item in self.items) if s is not None and not s.mono]
-        if len(stats) < self.MIN_BALANCE_FRAMES:
-            QMessageBox.information(
-                self, "Film profile", f"A reliable balance needs at least {self.MIN_BALANCE_FRAMES} colour frames "
-                                      f"with varied subjects (this roll has {len(stats)}).")
-            return
-        slopes = sc.roll_model(stats, None, self.base_reference).slopes      # the roll's own, without a profile
-        film = self.session_info.get("film", "") if isinstance(self.session_info, dict) else ""
-        default = f"{film or 'Film'} balance {datetime.now():%Y-%m-%d}"
-        name, ok = QInputDialog.getText(
-            self, "Film profile", f"Dye balance of this roll ({len(stats)} frames): R {slopes[0]:.3f}  G 1.000  "
-                                  f"B {slopes[2]:.3f}\nName (film + light source):", text=default)
-        if not ok or not name.strip():
-            return
-        profile = fp.FilmProfile(name=name.strip(), matrix=np.eye(3).tolist(),
-                                 slopes=[round(float(v), 6) for v in slopes], gamma=sc.FILM_GAMMA,
-                                 chart=f"roll balance ({len(stats)} frames)",
-                                 source=Path(self.items[0].path).parent.name)
-        path = self.film_profile_dir() / (fp_safe_name(profile.name) + ".json")
-        try:
-            profile.save(path)
-        except OSError as error:
-            QMessageBox.warning(self, "Film profile", f"Unable to save the profile: {error}")
-            return
-        self.statusBar().showMessage(f"Roll balance saved: {path}  (FILM → Load film profile… to use it on another roll)", 10000)
-
-    def choose_film_profile(self):
-        start = str(self.film_profile_dir()) if self.film_profile_dir().is_dir() else ""
-        filename, _ = QFileDialog.getOpenFileName(self, "Film profile", start, "SMneg film profile (*.json)")
-        if filename:
-            self.set_film_profile(filename)
-
-    def set_film_profile(self, path, quiet=False) -> bool:
-        """Load (empty path: remove) the film profile. It acts at render time: nothing is re-read."""
-        profile = None
-        if path:
-            try:
-                profile = fp.load_film_profile(path)
-            except (OSError, ValueError) as error:
-                message = f"Film profile not loaded ({Path(path).name}): {error}"
-                self.statusBar().showMessage(message, 15000) if quiet else QMessageBox.warning(self, "Film profile", message)
-                path, profile = "", None
-        self.film_profile, self.film_profile_path = profile, str(path or "")
-        self._roll_cache = None
-        self._log_cache.clear()
-        self.zoom_cache = None
-        self.btn_film.setText(f"FILM: {profile.name[:22]}" if profile else "FILM: auto")
-        if profile:
-            detail = (f"Chart ΔE00 {profile.delta_e_before} → {profile.delta_e_after}"
-                      if profile.delta_e_after is not None else profile.chart)
-            self.btn_film.setToolTip(f"{path}\n{detail} · gamma {profile.gamma}")
-        if not quiet:
-            self.persist_project()
-            if self.items:
-                self.refresh_current_view()
-            if profile and self.engine != "scientific":
-                self.statusBar().showMessage("The film profile is used by the Scientific engine.", 6000)
-        return True
-
-    # ==========================================================================
-    # FILM BASE REFERENCE (scans of clear film, e.g. the roll's leader)
-    # ==========================================================================
-    def choose_base_reference(self):
-        filenames, _ = QFileDialog.getOpenFileNames(
-            self, "Scans of clear film (1 to 3, same camera exposure as the roll)", str(self.flat_path.parent)
-            if self.flat_path else "", "Scans (" + " ".join(f"*{ext}" for ext in SUPPORTED_EXTS) + ")")
-        if filenames:
-            self.set_base_reference(filenames[:3])
-
-    def set_base_reference(self, paths, base=None, quiet=False) -> bool:
-        """Measure the film base on scans of clear film and use it for the whole roll (None: remove).
-        ``base`` restores a saved measurement without re-reading the files."""
-        if paths is None:
-            self.base_reference, self.base_reference_files = None, []
-        else:
-            if base is None:
-                scans = []
-                for path in paths:
-                    values = self.load_scan(path) if self.engine == "scientific" else sc.load_linear(
-                        path, False, self.flat_gain if Path(path).suffix.lower() in RAW_EXTENSIONS else None)
-                    if values is None:
-                        QMessageBox.warning(self, "Film base", f"Unable to read {Path(path).name}: {self.load_error(path)}")
-                        return False
-                    scans.append(values)
-                try:
-                    base, spread, orange = sc.measure_film_base(scans)
-                except ValueError as error:
-                    QMessageBox.warning(self, "Film base", str(error))
-                    return False
-                problems = []
-                if spread > 0.08:
-                    problems.append("the scans are not uniform (picture or holder inside?)")
-                if orange > sc.ORANGE_MASK:
-                    problems.append("there is no orange mask (bare light, or B&W film?)")
-                if problems and not quiet and QMessageBox.question(
-                        self, "Film base", "Check the scans: " + "; ".join(problems) + ".\nUse them anyway?") \
-                        != QMessageBox.StandardButton.Yes:
-                    return False
-            self.base_reference = np.asarray(base, np.float32)
-            self.base_reference_files = [str(p) for p in paths]
-        self._roll_cache = None
-        self._log_cache.clear()
-        self.zoom_cache = None
-        if not quiet:
-            self.persist_project()
-            if self.items:
-                self.refresh_current_view()
-            self.statusBar().showMessage(
-                "Film base reference: " + (", ".join(Path(p).name for p in self.base_reference_files)
-                                           if self.base_reference is not None else "removed (automatic)"), 8000)
-        return True
-
-    def base_reference_data(self):
-        if self.base_reference is None:
-            return None
-        return {"files": self.base_reference_files, "base": [float(v) for v in self.base_reference]}
-
-    def clear_base_pick(self):
-        item = self.current_item()
-        if item is None or item.base_pick is None:
-            return
-        self.begin_edit()
-        item.base_pick = None
-        self.refresh_current_view()
-        self.statusBar().showMessage("Film base: automatic detection", 4000)
+    FILM_TIP = ("Film profile: crosstalk, dye balance and contrast measured on a colour chart (ColorChecker\n"
+                "Classic 24 or Spyder Checkr 24) photographed on the film and scanned on this set-up\n"
+                "(Scientific engine).")
 
     def reload_previews(self) -> bool:
         """Re-read every frame for the current engine (preview size). False if cancelled or failed."""
@@ -926,14 +877,26 @@ class SMnegWindow(QMainWindow):
             return True
         dialog = QProgressDialog("Re-reading negatives…", "Cancel", 0, len(self.items), self)
         dialog.setWindowModality(Qt.WindowModality.WindowModal)
+        # several frames at a time, on the threads that open a project (one after the other, a roll of 55 took
+        # over a minute); a preview kept for this engine is read back instead
+        futures = [(item, self.restore_worker.submit(self.load_preview, item.path)) for item in self.items]
         loaded = []
-        for i, item in enumerate(self.items):
+        for i, (item, future) in enumerate(futures):
             dialog.setValue(i)
+            while not future.done():
+                QApplication.processEvents()
+                if dialog.wasCanceled():
+                    break
+                time.sleep(0.01)
             if dialog.wasCanceled():
+                for _item, other in futures:
+                    other.cancel()
                 dialog.close()
                 return False
-            base, stats = self.load_preview(item.path)
+            base, stats = future.result()
             if base is None:
+                for _item, other in futures:
+                    other.cancel()
                 dialog.close()
                 QMessageBox.warning(self, "Engine", f"Unable to read {Path(item.path).name}: {self.load_error(item.path)}")
                 return False
@@ -950,7 +913,7 @@ class SMnegWindow(QMainWindow):
 
     @staticmethod
     def snapshot(item):
-        return {key: getattr(item, key) for key in FRAME_FIELDS}
+        return {key: getattr(item, key) for key in EDIT_FIELDS}
 
     def clear_history(self):
         # called from set_flat_field and on session change: the zoom cache is cleared as well
@@ -1015,45 +978,67 @@ class SMnegWindow(QMainWindow):
 
     def update_info_bar(self):
         item = self.current_item()
+        self.btn_undo.setEnabled(bool(self.undo_stack))        # nothing to undo or redo: the button says so
+        self.btn_redo.setEnabled(bool(self.redo_stack))
+        self.sync_switches()                                   # HOLD, PASS, AUTO PRINT: also when a key set them
         if item is None:
             self.lbl_info.setText("")
             return
-        crop = "Manual crop" if item.manual_crop else ("Auto-crop" if item.auto_crop else "No crop")
-        parts = [
-            f"#{item.index + 1:02d} {Path(item.path).name}",
-            f"C{item.cyan:+d} M{item.magenta:+d} Y{item.yellow:+d} D{item.density:+d}",
-            f"Contrast {item.contrast:.2f}", f"Sat {item.saturation:.2f}",
-            f"Sharp {item.sharpness}", item.tone_profile, crop,
-        ]
+        crop = "Cropped" if item.manual_crop else ("Auto-crop" if item.auto_crop else "No crop")
+
+        def changed(on):                    # what was moved from its default stands out
+            return "set" if on else "plain"
+
+        # related values together: the frame; its colour; its tone; how it is printed; its shape; its marks
+        lights = item.cyan or item.magenta or item.yellow or item.density
+        frame = [(f"#{item.index + 1:02d} {Path(item.path).name}", "name")]
+        printer = [(f"C{item.cyan:+d} M{item.magenta:+d} Y{item.yellow:+d} D{item.density:+d}",
+                    "colour" if lights else "plain")]
+        tone = [(f"Contrast {item.contrast:.2f}", changed(abs(item.contrast - 1.0) > 1e-6)),
+                (f"Sat {item.saturation:.2f}", changed(abs(item.saturation - 1.0) > 1e-6)),
+                (f"Sharp {item.sharpness}", changed(item.sharpness)),
+                (item.tone_profile, "mode" if item.tone_profile != "Natural" else "plain")]
+        if item.shadows or item.highlights or item.curve or item.balance or item.black or item.analysis:
+            tone.append((" ".join(text for text in (f"Sh {item.shadows:+d}" if item.shadows else "",
+                                                    f"Hi {item.highlights:+d}" if item.highlights else "",
+                                                    "Curve" if item.curve else "",
+                                                    "Black" if item.black else "",
+                                                    "Area" if item.analysis else "",
+                                                    "Balance" if item.balance else "",
+                                                    f"Skin {item.skin}" if item.balance and item.skin else "") if text),
+                         "set"))
+        printing = []
         if self.engine == "scientific" and item.stats is not None:
             stats = self.stats_for(item)
             if stats.source in ("rebate", "picked") or stats.mono:
                 origin = stats.source
-            elif self.base_reference is not None:
+            elif self.roll_base(item.roll) is not None:
                 origin = "reference"
             else:
-                roll = self.roll()
+                roll = self.roll(item.roll)
                 origin = f"{stats.source} → roll" if roll is None or not np.allclose(roll.base, stats.base) else stats.source
-            parts.append(f"Base: {origin}" + (" · B&W" if stats.mono else ""))
-            parts.append("Auto print" if item.auto_print else "Flat master")
+            if len(self.roll_numbers()) > 1:
+                frame.append((f"Roll {item.roll + 1}", "plain"))
+            printing.append(("Auto print: On", "plain") if item.auto_print else ("Auto print: Off (Flat master)", "set"))
+            printing.append((f"Base: {origin}" + (" · B&W" if stats.mono else ""),
+                             changed(origin in ("picked", "reference"))))
             if item.grey_picks:
-                parts.append(f"Grey picks: {len(item.grey_picks)}")
+                printing.append((f"Grey picks: {len(item.grey_picks)}", "set"))
             if item.print_lock:
-                parts.append("Matched (pasted)")
+                printing.append(("Matched (pasted)", "set"))
             if self.camera_profile is not None:
-                parts.append(f"Profile: {self.camera_profile.name}")
+                printing.append((f"Profile: {self.camera_profile.name}", "set"))
             if self.film_profile is not None:
-                parts.append(f"Film: {self.film_profile.name}")
+                printing.append((f"Film: {self.film_profile.name}", "set"))
         else:
-            parts.append(ENGINE_LABELS[self.engine])
+            printing.append((ENGINE_LABELS[self.engine], "plain"))
+        shape = [(crop, changed(crop != "No crop"))]
         if item.straighten:
-            parts.append(f"Straightened {item.straighten:+.1f}°")
-        if item.show_clipping:
-            parts.append("CLIPPING")
-        if self.held_settings:
-            parts.append("HOLD ON")
-        parts.append(f"Undo {len(self.undo_stack)}")
-        self.lbl_info.setText("  ·  ".join(parts))
+            shape.append((f"Straightened {item.straighten:+.1f}°", "set"))
+        marks = [(text, "tag") for text, on in (("PASSED", item.is_passed), ("CLIPPING", item.show_clipping),
+                                                ("HOLD ON", bool(self.held_settings))) if on]
+        history = [(f"Undo {len(self.undo_stack)}", "plain" if self.undo_stack else "off")]
+        self.lbl_info.setGroups((frame, printer, tone, printing, shape, marks, history))
 
     def toggle_view(self):
         if self.stack.currentIndex() == 0:
@@ -1095,6 +1080,10 @@ class SMnegWindow(QMainWindow):
     def load_error(self, path):
         return OfficialFilmEngine.errors.get(path, "unreadable file")
 
+    # ------------------------------------------------------------------ Cineon: the 3D LUT
+    LUT_STRENGTHS = (100, 75, 50, 25)
+    RECENT_LUTS = 6
+
     def change_tone_profile(self, index):
         item = self.current_item()
         if item is not None:
@@ -1106,11 +1095,10 @@ class SMnegWindow(QMainWindow):
         item = self.current_item()
         self.tone_profile.setEnabled(item is not None)
         self.tone_profile.setCurrentText(item.tone_profile if item else "Natural")
-        on = item is None or item.auto_print
-        self.btn_auto_print.setText("AUTO PRINT [L]" if on else "FLAT MASTER [L]")
-        self.btn_auto_print.setStyleSheet(
-            f"background-color: {'#00695C' if on else '#424242'}; color: white; border: 1px solid #111; "
-            "padding: 6px 10px; border-radius: 3px;")
+        self.sync_switches()
+        # a tone profile other than Natural shows on its menu, like a field that holds a value
+        self.tone_profile.setStyleSheet(field_style(item is not None and item.tone_profile != "Natural"))
+        self.update_lut_button()
 
     def toggle_auto_print(self):
         item = self.current_item()
@@ -1131,7 +1119,7 @@ class SMnegWindow(QMainWindow):
             index=item.index, path=item.path, base_positive=item.base_positive,
             processed_date=item.processed_date,
         )
-        for key in FRAME_FIELDS:
+        for key in EDIT_FIELDS:
             setattr(item, key, getattr(fresh, key))
         self.refresh_current_view()
 
@@ -1167,6 +1155,26 @@ class SMnegWindow(QMainWindow):
         elif item.sharpness != original:
             self.push_undo(item, snapshot)
 
+    def open_tone_dialog(self):
+        """Shadows, highlights, the free curve, the colour of each tone range and skin protection of the selected
+        frame, with the picture following every move."""
+        item = self.current_item()
+        if item is None:
+            return
+        snapshot = self.snapshot(item)
+        before = (item.shadows, item.highlights, item.curve, item.balance, item.skin)
+        dialog = ToneDialog(self, *before)
+
+        def follow():
+            item.shadows, item.highlights, item.curve, item.balance, item.skin = dialog.values()
+            self.refresh_current_view()
+        dialog.changed.connect(follow)
+        if not dialog.exec():
+            item.shadows, item.highlights, item.curve, item.balance, item.skin = before
+            self.refresh_current_view()
+        elif (item.shadows, item.highlights, item.curve, item.balance, item.skin) != before:
+            self.push_undo(item, snapshot)
+
     def open_manual_crop(self):
         item = self.current_item()
         if item is None:
@@ -1191,109 +1199,35 @@ class SMnegWindow(QMainWindow):
 
     def load_scan(self, path, full_resolution=False, flat_field=_DEFAULT):
         """Classic: normalized inverted base. Scientific: linear scan values (inversion happens at render)."""
-        gain = self.flat_gain if flat_field is _DEFAULT else flat_field
-        gain = gain if Path(path).suffix.lower() in RAW_EXTENSIONS else None
+        gain = self.gain_for(path, flat_field)
         if self.engine == "scientific":
             return sc.load_linear(path, full_resolution, gain)
         return OfficialFilmEngine.load_negative_base(path, full_resolution, gain)
 
     def load_preview(self, path, flat_field=_DEFAULT):
-        """Preview data and (scientific engine) its film statistics. Safe to call from worker threads."""
-        base = self.load_scan(path, False, flat_field)
-        stats = sc.frame_stats(base) if base is not None and self.engine == "scientific" else None
+        """Preview data and (scientific engine) its film statistics. Safe to call from worker threads.
+
+        In a project the preview is kept on disk (preview_cache): decoded once, read back in milliseconds when
+        the project is opened again. A fresh preview goes through the cache's 16-bit rounding before it is used,
+        so a frame is the same when it was just scanned and after the project is reopened."""
+        gain = self.gain_for(path, flat_field)
+        folder, engine = self.session_folder, self.engine
+        file = preview_cache.cache_file(folder, path, engine, preview_cache.gain_id(gain)) if folder is not None else None
+        if file is not None:
+            kept = preview_cache.read(file)
+            if kept is not None:
+                return kept
+        base = self.load_scan(path, False, gain)
+        if base is None:
+            return None, None
+        quantised = None
+        if file is not None:
+            quantised = preview_cache.quantise(base)
+            base = preview_cache.restore(quantised)
+        stats = sc.frame_stats(base) if engine == "scientific" else None
+        if quantised is not None:
+            preview_cache.write(file, quantised, stats)
         return base, stats
-
-    def update_flat_button(self):
-        self.btn_flat.setText("FLAT FIELD · ON" if self.flat_gain is not None else "FLAT FIELD")
-        self.btn_flat.setToolTip(str(self.flat_path) if self.flat_path else "RAW reference of the diffuser without film")
-
-    def restore_flat_field(self, saved):
-        self.flat_path = Path(saved).resolve() if saved else None
-        self.flat_gain = None
-        if self.flat_path:
-            try:
-                self.flat_gain = build_flat_field(decode_negative(str(self.flat_path), False))
-            except (ValueError, OSError, RuntimeError, LibRawError, cv2.error) as error:
-                self.statusBar().showMessage(f"Flat field unavailable: {error}", 15000)
-        self.update_flat_button()
-
-    def choose_flat_field(self):
-        item = self.current_item()
-        dialog = QMessageBox(self)
-        dialog.setWindowTitle("Flat Field")
-        if self.flat_path:
-            dialog.setText(f"Active reference: {self.flat_path.name}")
-        else:
-            dialog.setText("Choose the RAW scan of the light source without film.")
-        use_selected = dialog.addButton("Use the selected frame", QMessageBox.ButtonRole.AcceptRole)
-        use_selected.setEnabled(item is not None and Path(item.path).suffix.lower() in RAW_EXTENSIONS)
-        browse = dialog.addButton("Choose a file…", QMessageBox.ButtonRole.ActionRole)
-        disable = None
-        if self.flat_path:
-            disable = dialog.addButton("Disable", QMessageBox.ButtonRole.ActionRole)
-        dialog.addButton(QMessageBox.StandardButton.Cancel)
-        dialog.exec()
-        clicked = dialog.clickedButton()
-        if clicked == use_selected and item is not None:
-            self.set_flat_field(Path(item.path))
-            return
-        if disable is not None and clicked == disable:
-            self.set_flat_field(None)
-            return
-        if clicked != browse:
-            return
-
-        filename, _ = QFileDialog.getOpenFileName(
-            self, "Flat-field reference (diffuser without film)",
-            str(self.flat_path.parent) if self.flat_path else "",
-            "RAW (" + " ".join(f"*{ext} *{ext.upper()}" for ext in sorted(RAW_EXTENSIONS)) + ")",
-        )
-        if filename:
-            self.set_flat_field(Path(filename).resolve())
-
-    def set_flat_field(self, reference):
-        if reference is not None:
-            reference = reference.resolve()
-        try:
-            if reference is not None and reference.suffix.lower() not in RAW_EXTENSIONS:
-                raise ValueError("Select a RAW reference.")
-            gain = build_flat_field(decode_negative(str(reference), False)) if reference is not None else None
-            frames = [
-                item for item in self.items
-                if reference is None or Path(item.path).resolve() != reference
-            ]
-            updated = []
-            for item in frames:
-                if Path(item.path).suffix.lower() in RAW_EXTENSIONS:
-                    base, stats = self.load_preview(item.path, flat_field=gain)
-                    if base is None:
-                        raise ValueError(f"Unable to recompute {Path(item.path).name}.")
-                    updated.append((item, base, stats))
-        except (ValueError, OSError, RuntimeError, LibRawError, cv2.error) as error:
-            QMessageBox.warning(self, "Flat Field", str(error))
-            return
-
-        for item, base, stats in updated:
-            item.base_positive, item.stats = base, stats
-        self._log_cache.clear()
-        selected = self.current_item()
-        if selected is not None:
-            self.current_idx = next(
-                (index for index, item in enumerate(frames) if item is selected),
-                min(self.current_idx, max(0, len(frames) - 1)),
-            )
-        self.clear_history()
-        self.items = frames
-        for index, item in enumerate(self.items):
-            item.index = index
-        self.current_page = self.current_idx // self.PAGE_SIZE
-        self.lbl_count.setText(f"{len(self.items)} FRAMES")
-        if not self.items:
-            self.switch_to_grid_view()
-        self.flat_path, self.flat_gain = reference, gain
-        app_settings().setValue("flat_field_reference", str(reference) if reference else "")
-        self.update_flat_button()
-        self.refresh_current_view()
 
     def open_original(self):
         item = self.current_item()
@@ -1352,6 +1286,11 @@ class SMnegWindow(QMainWindow):
         self.zoom_base = None
         self.zoom_version += 1
         self.zoom_refresh_timer.stop()
+        if self.zoom_gpu is not None:           # the full-resolution frame leaves the GPU with the zoom
+            try:
+                self.zoom_worker.submit(self.zoom_gpu.release_large)
+            except RuntimeError:
+                pass
 
     def schedule_zoom_refresh(self):
         self.zoom_version += 1
@@ -1362,6 +1301,17 @@ class SMnegWindow(QMainWindow):
         if item is None or self.zoom_future is not None:
             return
         version = self.zoom_version
+        if self.zoom_gpu is None and self.gpu_renderer() is not None:
+            # the zoom renders on its worker thread: a second renderer there, on a surface made here
+            from PySide6.QtGui import QOffscreenSurface, QSurfaceFormat
+            wanted = QSurfaceFormat()
+            wanted.setVersion(4, 1)
+            wanted.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
+            surface = QOffscreenSurface()
+            surface.setFormat(wanted)
+            surface.create()
+            self.zoom_gpu = GpuRenderer(surface)
+            self.zoom_gpu.checked = True          # same shaders, same graphics processor
         snapshot = copy.copy(item)
         base = self.zoom_base
         params = self.frame_params(item) if self.engine == "scientific" else None
@@ -1410,15 +1360,36 @@ class SMnegWindow(QMainWindow):
         if self.session_folder is None:
             return save_session(self.items, self.current_idx, self.stack.currentIndex(),
                                 str(self.flat_path or ""), self.session_info, self.engine,
-                                self.camera_profile_path, self.film_profile_path, self.base_reference_data(), self.meter)
+                                self.camera_profile_path, self.film_profile_path, self.base_reference_data(), self.meter,
+                                rolls=self.rolls_data(), unread=self.unread_frames)
         try:
             write_project(self.session_folder, self.items, self.current_idx,
                           self.stack.currentIndex(), self.camera_reference, str(self.flat_path or ""),
-                          self.session_info, self.engine, self.camera_profile_path, self.film_profile_path, self.base_reference_data(), self.meter)
+                          self.session_info, self.engine, self.camera_profile_path, self.film_profile_path,
+                          self.base_reference_data(), self.meter, rolls=self.rolls_data(), unread=self.unread_frames)
         except OSError as error:
             self.statusBar().showMessage(f"Session not saved: {error}", 15000)
             return False
+        self.update_cover()
         return True
+
+    def update_cover(self, force=False):
+        """The project's cover in the Projects window: the first frame that is not passed, as it is graded."""
+        if self.session_folder is None or not self.items or self.restoring_frames:
+            return
+        item = next((i for i in self.items if not i.is_passed), self.items[0])
+        key = (str(self.session_folder), item.path, item.cyan, item.magenta, item.yellow, item.density,
+               item.contrast, item.saturation, item.rotation, item.mirror, item.manual_crop, self.engine)
+        if not force and key == self._cover_key and projects.cover_path(self.session_folder).is_file():
+            return
+        try:
+            rendered = self.render_frame(item, item.base_positive)
+        except Exception:      # a cover is a convenience: never block saving
+            return
+        if rendered is not None and rendered.dtype != np.uint8:
+            rendered = np.clip(rendered, 0, 255).astype(np.uint8)
+        if projects.write_cover(self.session_folder, rendered) is not None:
+            self._cover_key = key
 
     def edit_session_info(self):
         dialog = SessionInfoDialog(self, self.session_info)
@@ -1426,14 +1397,47 @@ class SMnegWindow(QMainWindow):
             self.session_info = dialog.info()
             self.persist_project()
 
+    def restore_project_backup(self):
+        """BACKUPS: choose an earlier copy of the project file and open the project as it was then."""
+        if self.restoring_frames:
+            return
+        if self.session_folder is None:
+            QMessageBox.information(self, "Backups", "Backups are kept in a project: open or make one first.")
+            return
+        self.persist_project()                      # what is on screen now is saved (and backed up) first
+        backups = list_backups(self.session_folder)
+        if not backups:
+            QMessageBox.information(self, "Backups", "This project has no backup yet. SMneg keeps one every few "
+                                                     "minutes of work, and before a save that drops many frames.")
+            return
+        from datetime import datetime
+        names = [f"{datetime.fromtimestamp(when):%d %b %Y  %H:%M:%S}  ·  {frames} frame{'s' if frames != 1 else ''}"
+                 + ("  ·  before frames were removed" if drop else "") for _path, when, frames, drop in backups]
+        name, chosen = QInputDialog.getItem(
+            self, "Backups", f"This project has {len(self.items)} frames now.\nGo back to the project as it was on:",
+            names, 0, False)
+        if not chosen:
+            return
+        backup = backups[names.index(name)][0]
+        try:
+            restore_backup(self.session_folder, backup)
+            data = read_project(Path(self.session_folder))
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, "Backups", f"This backup cannot be restored:\n{error}")
+            return
+        self.stop_hot_folder()
+        self.activate_project(Path(self.session_folder), data)
+        self.statusBar().showMessage(f"Project restored to {name.split('  ·  ')[0]}. The state before is kept as a "
+                                     "backup too.", 12000)
+
     def new_session(self):
         settings = app_settings()
-        dialog = SessionInfoDialog(self, {}, "New session · information")
+        dialog = SessionInfoDialog(self, {}, "New project · information")
         if not dialog.exec():
             return
-        info = dialog.info()
+        info = projects.project_info_with_created(dialog.info())
         parent = QFileDialog.getExistingDirectory(
-            self, "Parent folder for sessions", settings.value("session_parent", "", type=str),
+            self, "Parent folder for projects", settings.value("session_parent", "", type=str),
         )
         if not parent:
             return
@@ -1441,15 +1445,17 @@ class SMnegWindow(QMainWindow):
             return
         try:
             folder = create_session_folder(Path(parent).resolve())
+            # a new roll: no base reference yet, and no film profile (it belongs to one film under one light;
+            # carried into the next project, it coloured another film's roll without a word)
             write_project(folder, [], 0, 0, {}, str(self.flat_path or ""), info, self.engine,
-                          self.camera_profile_path, self.film_profile_path)      # a new roll: no base reference yet
+                          self.camera_profile_path, "")
         except OSError as error:
             QMessageBox.warning(self, "Session", str(error))
             return
         settings.setValue("session_parent", parent)
         self.activate_project(folder, {"flat_field_reference": str(self.flat_path or ""), "session_info": info,
                                        "engine": self.engine, "camera_profile": self.camera_profile_path,
-                                       "film_profile": self.film_profile_path})
+                                       "film_profile": ""})
 
     def apply_session_engine(self, data):
         """Sessions saved before the scientific engine existed keep the Classic look."""
@@ -1464,11 +1470,7 @@ class SMnegWindow(QMainWindow):
         self.set_camera_profile(saved, quiet=True)
         self.set_film_profile(data.get("film_profile", ""), quiet=True)
         self.set_meter(data.get("meter") or self.meter, quiet=True)
-        saved = data.get("film_base_reference")
-        if saved:
-            self.set_base_reference(saved.get("files", []), base=saved.get("base"), quiet=True)
-        else:
-            self.set_base_reference(None, quiet=True)
+        self.restore_rolls(data)
 
     # ==========================================================================
     # CAMERA PROFILE (IT8 transparency target: camera + light source colours)
@@ -1495,11 +1497,11 @@ class SMnegWindow(QMainWindow):
                 path, profile = "", None
         self.camera_profile, self.camera_profile_path = profile, str(path or "")
         self._camera_matrix = profile.working_matrix() if profile else None
-        self.btn_profile.setText(f"CAMERA: {profile.name[:20]}" if profile else "CAMERA: none")
+        self.btn_profile.setText(profile.name if profile else "None")
         tip = "Colour profile of the camera + light source, measured on an IT8 transparency target."
-        if profile:
-            tip += f"\n{path}" + (f"\nAccuracy on the target: mean ΔE00 {profile.mean_de00:.2f}"
-                                    if profile.mean_de00 else "")
+        if profile:                              # its whole name first: a long one is cut on the button
+            tip = f"{profile.name}\n{tip}\n{path}" + (f"\nAccuracy on the target: mean ΔE00 {profile.mean_de00:.2f}"
+                                                       if profile.mean_de00 else "")
         self.btn_profile.setToolTip(tip)
         if not quiet:
             app_settings().setValue("camera_profile", self.camera_profile_path)
@@ -1524,6 +1526,7 @@ class SMnegWindow(QMainWindow):
             if legacy and Path(legacy).resolve().parent == folder.resolve():
                 reference = legacy
         self.restore_flat_field(reference)
+        self.reconcile_base_reference()
         self.clear_history()
         self.items = []
         self.current_idx = self.current_page = 0
@@ -1532,7 +1535,11 @@ class SMnegWindow(QMainWindow):
         self.btn_session.setToolTip(str(folder))
         settings.setValue("active_project", str(folder))
         settings.sync()
+        projects.remember(folder)
+        self._cover_key = None
         self.restore_frames(data)
+        if self.camera_window is not None:
+            self.camera_window.update_state()
         self.watch_session_action.setEnabled(True)
         self.start_hot_folder(folder)
 
@@ -1555,15 +1562,27 @@ class SMnegWindow(QMainWindow):
             self.statusBar().showMessage(f"Camera settings unavailable: {Path(path).name}", 10000)
 
     def show_shortcuts(self):
-        ShortcutsDialog(self).exec()
+        ShortcutsDialog(self, updates=self.updates).exec()
 
     def shutdown_workers(self):
+        if self.camera_window is not None:
+            self.camera_window.shutdown()
         self.zoom_timer.stop()
         self.zoom_refresh_timer.stop()
+        self.tether_import_timer.stop()
+        self.flat_timer.stop()
+        self.gpu.close()
+        if self.zoom_gpu is not None:
+            try:
+                self.zoom_worker.submit(self.zoom_gpu.close)
+            except RuntimeError:
+                pass
         self.restore_worker.shutdown(wait=False, cancel_futures=True)
-        self.zoom_worker.shutdown(wait=False, cancel_futures=True)
+        self.zoom_worker.shutdown(wait=self.zoom_gpu is not None, cancel_futures=False)
 
     def closeEvent(self, event):
+        if self.flat_job is not None:        # a flat field change under way: dropped, the project is as before
+            self.end_flat_job()
         if self.restoring_frames:
             self.restoring_frames = False
             self.shutdown_workers()
@@ -1602,20 +1621,25 @@ class SMnegWindow(QMainWindow):
         self.apply_session_engine(data)
         self.session_info = data.get("session_info", {})
         self.restore_flat_field(data.get("flat_field_reference"))
+        self.reconcile_base_reference()
         self.restore_frames(data)
+        if not data.get("frames") and any(p.exists for p in projects.library()):
+            QTimer.singleShot(0, self, self.open_projects)      # nothing open: show the projects to pick from
 
     def restore_frames(self, session):
+        self.unread_frames = []
         frames = session.get("frames", [])
         if not frames:
-            self.lbl_count.setText("0 FRAMES")
+            self.lbl_count.setText("0 Frames")
             self.refresh_current_view()
             return
 
         selected = min(max(session.get("current_idx", 0), 0), len(frames) - 1)
         selected_path = frames[selected]["path"]
+        shown = [time.monotonic()]              # when the grid was last drawn during this restore
         pending = iter(enumerate(frames, start=1))
         decoding = deque()
-        missing = 0
+        missing = lost = 0                      # lost: the frames before this one that leave the session
         missing_names = []
         restored_selection = 0
         self.restoring_frames = True
@@ -1638,9 +1662,11 @@ class SMnegWindow(QMainWindow):
             if not decoding:
                 self.restoring_frames = False
                 self.centralWidget().setEnabled(True)
+                if self.session_folder is not None:
+                    preview_cache.prune(self.session_folder, [frame["path"] for frame in frames])
                 self.current_idx = restored_selection
                 self.current_page = self.current_idx // self.PAGE_SIZE
-                self.lbl_count.setText(f"{len(self.items)} FRAMES")
+                self.lbl_count.setText(f"{len(self.items)} Frames")
                 if self.items and session.get("view") == 1:
                     self.stack.setCurrentIndex(1)
                 self.refresh_current_view()
@@ -1653,150 +1679,91 @@ class SMnegWindow(QMainWindow):
 
             index, frame, future = decoding[0]
             if future is not None and not future.done():
-                QTimer.singleShot(30, self, restore_next)
+                QTimer.singleShot(5, self, restore_next)
                 return
             decoding.popleft()
             finish_frame(index, frame, future.result() if future is not None else None)
 
         def finish_frame(index, frame, loaded):
-            nonlocal missing, restored_selection
+            nonlocal missing, lost, restored_selection
             base, stats = loaded if loaded is not None else (None, None)
             if base is not None:
                 item = FrameItem(index=len(self.items), path=frame["path"], base_positive=base, stats=stats)
                 for key in FRAME_FIELDS:
                     if key in frame:
                         setattr(item, key, frame[key])
+                self.remeasure_base_picks([item])
                 self.items.append(item)
-                self.lbl_count.setText(f"{len(self.items)} FRAMES")
-                if item.index < self.PAGE_SIZE:
+                self.lbl_count.setText(f"{len(self.items)} Frames")
+                # the first page fills in as it loads, but not on every frame: each one changes the roll's
+                # balance and so every card (a project read from its kept previews is drawn once, at the end)
+                if item.index < self.PAGE_SIZE and time.monotonic() - shown[0] > 0.5:
                     self.refresh_current_view()
+                    shown[0] = time.monotonic()
                 if item.path == selected_path:
                     restored_selection = item.index
             else:
                 missing += 1
                 missing_names.append(Path(frame["path"]).name)
+                if loaded is not None and Path(frame["path"]).is_file():      # there, but not for this version: kept
+                    self.unread_frames.append((index - 1 - lost, frame))
+                else:
+                    lost += 1
             self.statusBar().showMessage(f"Restoring session · {index}/{len(frames)}")
             QTimer.singleShot(0, self, restore_next)
 
         QTimer.singleShot(0, self, restore_next)
 
-    def capture_image(self):
-        if sys.platform != "darwin":
-            QMessageBox.warning(self, "Capture", "The NX Tether command is only available on macOS.")
+    # ==========================================================================
+    # PROJECTS
+    # ==========================================================================
+    def open_projects(self):
+        if self.restoring_frames:
             return
-        if self.hot_folder is None:
-            QMessageBox.warning(self, "Capture", "Enable the Hot Folder and select the NX Tether destination.")
+        dialog = ProjectsDialog(self, self.session_folder)
+        if not dialog.exec() or dialog.choice is None:
             return
-        if self.capture_process.state() != QProcess.ProcessState.NotRunning:
+        action, folder = dialog.choice
+        if action == "new":
+            self.new_session()
             return
-        self.btn_capture.setEnabled(False)
-        self.statusBar().showMessage("Triggering Nikon NX Tether…")
-        self.opening_tether = True
-        self.capture_process.start("/usr/bin/open", ["-a", NX_TETHER_PATH])
-
-    def capture_finished(self, exit_code, exit_status):
-        if self.opening_tether:
-            self.opening_tether = False
-            if exit_code == 0 and exit_status == QProcess.ExitStatus.NormalExit:
-                self.capture_process.start("/usr/bin/osascript", ["-l", "JavaScript", "-e", CAPTURE_SCRIPT])
-                return
-        self.btn_capture.setEnabled(True)
-        if exit_code == 0 and exit_status == QProcess.ExitStatus.NormalExit:
-            self.statusBar().showMessage(
-                f"Command sent. Waiting for an image in {self.hot_folder.directory}."
-                if self.hot_folder else "Command sent. Hot Folder stopped.",
-                12000,
-            )
-        else:
-            details = bytes(self.capture_process.readAllStandardError()).decode(errors="replace").strip()
-            if ACCESSIBILITY_REQUIRED in details or "(1002)" in details:
-                self.show_capture_permissions()
-                return
-            QMessageBox.warning(
-                self, "Capture NX Tether",
-                f"Check NX Tether, the Shoot shortcut {SHOOT_SHORTCUT} and the macOS permissions.\n{details}",
-            )
-
-    def show_capture_permissions(self):
-        dialog = QMessageBox(self)
-        dialog.setWindowTitle("Capture permission")
-        dialog.setText("macOS requires Accessibility access to send ⌘K to NX Tether.")
-        dialog.setInformativeText(
-            "If the system prompt does not appear, open the settings below. "
-            "Allow the application named by macOS, then click CAPTURE again."
-        )
-        settings = dialog.addButton("Open Accessibility settings", QMessageBox.ButtonRole.ActionRole)
-        dialog.addButton(QMessageBox.StandardButton.Close)
-        dialog.exec()
-        if dialog.clickedButton() == settings:
-            QDesktopServices.openUrl(QUrl(ACCESSIBILITY_SETTINGS))
-
-    def capture_process_error(self, error):
-        if error == QProcess.ProcessError.FailedToStart:
-            self.opening_tether = False
-            self.btn_capture.setEnabled(True)
-            QMessageBox.warning(self, "Capture", self.capture_process.errorString())
-
-    def stop_hot_folder(self):
-        self.hot_timer.stop()
-        self.hot_folder = None
-        self.btn_hot_folder.setText("HOT FOLDER")
-        self.btn_hot_folder.setToolTip("")
-        self.stop_hot_action.setEnabled(False)
-        self.lbl_feed.setText("Semi Mode")
-
-    def watch_session_folder(self):
-        if self.session_folder is not None:
-            self.start_hot_folder(self.session_folder)
-
-    def choose_hot_folder(self):
-        settings = app_settings()
-        previous = settings.value("hot_folder", "", type=str)
-        folder = QFileDialog.getExistingDirectory(self, "Watched folder (Nikon)", previous)
-        if folder:
-            settings.setValue("hot_folder", folder)
-            self.start_hot_folder(Path(folder))
-
-    def start_hot_folder(self, folder):
-        folder = folder.resolve()
-        self.hot_folder = HotFolder(folder, SUPPORTED_EXTS)
-        self.failed_imports = set()
-        self.btn_hot_folder.setText("HOT FOLDER · ON")
-        self.btn_hot_folder.setToolTip(str(folder))
-        self.stop_hot_action.setEnabled(True)
-        self.lbl_feed.setText("Hot Folder")
-        if not self.restoring_frames:
-            self.statusBar().showMessage(f"Watching folder: {folder}")
-        self.import_hot_folder()
-        self.hot_timer.start()
-
-    def import_hot_folder(self):
-        if self.restoring_frames or self.hot_folder is None or QApplication.activeModalWidget() is not None:
+        if self.session_folder is not None and Path(folder).resolve() == Path(self.session_folder).resolve():
             return
         try:
-            ready = self.hot_folder.ready_files()
-        except OSError:
-            self.btn_hot_folder.setToolTip(f"Folder unavailable: {self.hot_folder.directory}")
+            data = read_project(Path(folder))
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, "Projects", f"This project cannot be opened:\n{error}")
             return
+        if not self.persist_project():
+            return
+        self.stop_hot_folder()
+        self.activate_project(Path(folder), data)
 
-        self.btn_hot_folder.setToolTip(str(self.hot_folder.directory))
-        existing = {Path(item.path).resolve() for item in self.items}
-        for path in ready:
-            if path in existing or path in self.failed_imports:
-                continue
-            if not self.import_frame(str(path)):
-                if not (self.flat_path and path == self.flat_path):
-                    self.failed_imports.add(path)
-                    self.statusBar().showMessage(f"Import failed: {path.name} — {self.load_error(str(path))}", 15000)
-                continue
-            self.current_idx = len(self.items) - 1
-            self.current_page = self.current_idx // self.PAGE_SIZE
-            self.lbl_count.setText(f"{len(self.items)} FRAMES")
-            self.refresh_current_view()
-            self.statusBar().showMessage(f"Imported: {path.name}", 5000)
-            if self.session_folder is not None:
-                self.record_camera_reference(path)
-            break
+    # ==========================================================================
+    # CAMERA (direct control through gPhoto2)
+    # ==========================================================================
+    def project_prefix(self) -> str:
+        title = str(self.session_info.get("shoot_title", "") if isinstance(self.session_info, dict) else "").strip()
+        if title:
+            return title
+        return self.session_folder.name if self.session_folder is not None else "Frame"
+
+    def open_camera(self):
+        if self.camera_window is None:
+            self.camera_window = CameraWindow(self, destination=lambda: self.session_folder,
+                                              default_prefix=self.project_prefix,
+                                              open_project=self.open_projects,
+                                              measure_base=self.measure_film_base_spot,
+                                              use_base=self.use_camera_film_base,
+                                              roll_info=self.camera_roll_info,
+                                              flat_gain=lambda: self.flat_gain,
+                                              use_flat=self.use_camera_flat_field,
+                                              flat_file=lambda: self.flat_path, look=self.render_live)
+            self.camera_window.captured.connect(self.on_tether_captured)
+        self.camera_window.update_state()
+        self.camera_window.show()
+        self.camera_window.raise_()
+        self.camera_window.activateWindow()
 
     def import_frame(self, path: str) -> bool:
         if self.flat_path and Path(path).resolve() == self.flat_path:
@@ -1804,7 +1771,10 @@ class SMnegWindow(QMainWindow):
         base, stats = self.load_preview(path)
         if base is None:
             return False
-        self.items.append(FrameItem(index=len(self.items), path=path, base_positive=base, stats=stats))
+        self.items.append(FrameItem(index=len(self.items), path=path, base_positive=base, stats=stats,
+                                    roll=self.current_roll))
+        self.auto_rotate_new(self.items[-1])
+        self.auto_crop_new(self.items[-1])
         return True
 
     def select_roll_folder(self):
@@ -1846,8 +1816,10 @@ class SMnegWindow(QMainWindow):
         dlg = QProgressDialog("Quick inversion of negatives...", "Cancel", 0, len(files), self)
         dlg.setWindowModality(Qt.WindowModality.WindowModal)
 
-        previous_reference = (self.base_reference, self.base_reference_files)
-        self.set_base_reference(None, quiet=True)          # a new roll: the previous roll's base does not apply
+        previous_rolls = (self.roll_bases, self.current_roll)
+        self.roll_bases, self.current_roll = {}, 0         # a new roll: the previous rolls' bases do not apply
+        self._roll_cache = None
+        self._log_cache.clear()
         previous_items, self.items = self.items, []
         failed = []
         # previews decode in parallel (LibRaw and NumPy release the GIL); frames are added in file order
@@ -1872,11 +1844,14 @@ class SMnegWindow(QMainWindow):
                     continue
                 self.items.append(FrameItem(index=len(self.items), path=path, base_positive=base, stats=stats))
 
+        for item in self.items:              # judged once the roll is whole: its colour is the roll's
+            self.auto_rotate_new(item)
+            self.auto_crop_new(item)
         cancelled = dlg.wasCanceled()
         dlg.close()
         if cancelled or not self.items:
             self.items = previous_items
-            self.base_reference, self.base_reference_files = previous_reference
+            self.roll_bases, self.current_roll = previous_rolls
             self._roll_cache = None
             if failed and not cancelled:
                 QMessageBox.warning(self, "Import", "No frame could be read:\n" + "\n".join(failed[:10]))
@@ -1886,6 +1861,7 @@ class SMnegWindow(QMainWindow):
                                 + "\n".join(failed[:10]) + ("\n…" if len(failed) > 10 else ""))
         self.session_timer.stop()
         self.session_folder = None
+        self.unread_frames = []
         self.camera_reference = {}
         self.current_page = self.current_idx = 0
         self.stack.setCurrentIndex(0)
@@ -1896,7 +1872,7 @@ class SMnegWindow(QMainWindow):
         self.stop_hot_folder()
         self.setWindowTitle("SMneg | Film Negative Inversion")
         self.btn_session.setToolTip("")
-        self.lbl_count.setText(f"{len(self.items)} FRAMES")
+        self.lbl_count.setText(f"{len(self.items)} Frames")
         self.current_page = 0
         self.current_idx = 0
         self.switch_to_grid_view()
@@ -1930,13 +1906,62 @@ class SMnegWindow(QMainWindow):
             if idx < len(self.items):
                 item = self.items[idx]
                 card.setVisible(True)
-                rendered = self.render_item(item)
-                card.update_card(item, rendered)
+                # A card is drawn again only when its picture changed (one edit used to redraw all six), and at
+                # the card's size, not the 1600 px preview: a shot or a key press no longer stalls the window
+                # and the Camera window's live view.
+                params = self.frame_params(item) if self.engine == "scientific" and self.stats_for(item) is not None \
+                    else None
+                size = self.card_render_size(card)
+                signature = self.card_signature(item, params, size)
+                if self._card_signatures.get(s) != signature:
+                    rendered = self.render_frame(item, self.thumb_base(item, size), show_clipping=item.show_clipping,
+                                                 params=params)
+                    card.update_card(item, rendered)
+                    self._card_signatures[s] = signature
                 card.set_active(idx == self.current_idx)
             else:
                 card.setVisible(True)
-                card.update_card(None, None)
+                if self._card_signatures.pop(s, None) is not None or card.frame_idx != -1:
+                    card.update_card(None, None)
                 card.set_active(False)
+
+    CARD_FIELDS = ("cyan", "magenta", "yellow", "density", "contrast", "saturation", "tone_profile", "rotation",
+                   "mirror", "auto_crop", "manual_crop", "straighten", "sharpness", "show_clipping", "is_passed",
+                   "shadows", "highlights", "curve", "balance", "skin", "black", "analysis")
+
+    def card_signature(self, item, params, size):
+        """Everything a grid card's picture and labels depend on: equal signatures, same card."""
+        print_key = None if params is None else (
+            params.base.tobytes(), params.slopes.tobytes(), params.anchor, params.mono, params.gamma,
+            None if params.crosstalk is None else params.crosstalk.tobytes(), params.balance,
+            None if params.bounds is None else params.bounds.tobytes())
+        return (item.path, item.index, id(item.base_positive), size, self.engine, id(self._camera_matrix),
+                tuple(getattr(item, field) for field in self.CARD_FIELDS), print_key,
+                (id(self.cineon_cube), self.cineon_strength) if item.tone_profile == cineon.NAME else None)
+
+    @staticmethod
+    def card_render_size(card) -> int:
+        """Long side to render a card at: its size on screen with some margin, in steps (a small resize of the
+        window does not redraw everything)."""
+        shown = max(card.image_label.width(), card.image_label.height())
+        return int(min(1600, max(480, -(-shown * 1.5 // 160) * 160)))
+
+    def thumb_base(self, item, size):
+        """The frame's preview reduced to ``size`` (long side) for a grid card; the preview itself when it is
+        hardly larger."""
+        base = item.base_positive
+        h, w = base.shape[:2]
+        if max(h, w) <= size * 1.2:
+            return base
+        hit = self._thumb_cache.get(id(item))
+        if hit is not None and hit[0] is base and hit[1] == size:
+            return hit[2]
+        scale = size / max(h, w)
+        small = cv2.resize(base, (max(1, round(w * scale)), max(1, round(h * scale))), interpolation=cv2.INTER_AREA)
+        self._thumb_cache[id(item)] = (base, size, small)
+        while len(self._thumb_cache) > 4 * self.PAGE_SIZE:
+            self._thumb_cache.pop(next(iter(self._thumb_cache)))
+        return small
 
     def update_large_view(self):
         self.sync_tone_profile()
@@ -1975,213 +2000,6 @@ class SMnegWindow(QMainWindow):
             return self.items[self.current_idx]
         return None
 
-    def adjust_color(self, chan: str, delta: int):
-        item = self.current_item()
-        if not item:
-            return
-        self.begin_edit("color")
-        if chan == "C":
-            item.cyan = max(-50, min(50, item.cyan + delta))
-        elif chan == "M":
-            item.magenta = max(-50, min(50, item.magenta + delta))
-        elif chan == "Y":
-            item.yellow = max(-50, min(50, item.yellow + delta))
-        self.refresh_current_view()
-
-    def clear_color(self):
-        item = self.current_item()
-        if item:
-            self.begin_edit()
-            item.cyan = 0
-            item.magenta = 0
-            item.yellow = 0
-            self.refresh_current_view()
-
-    def adjust_density(self, delta: int):
-        item = self.current_item()
-        if item:
-            self.begin_edit("density")
-            item.density = max(-50, min(50, item.density + delta))
-            self.refresh_current_view()
-
-    def clear_density(self):
-        item = self.current_item()
-        if item:
-            self.begin_edit()
-            item.density = 0
-            self.refresh_current_view()
-
-    def adjust_contrast(self, delta: float):
-        item = self.current_item()
-        if item:
-            self.begin_edit("contrast")
-            item.contrast = max(0.5, min(2.0, round(item.contrast + delta, 2)))
-            self.refresh_current_view()
-
-    def adjust_saturation(self, delta: float):
-        item = self.current_item()
-        if item:
-            self.begin_edit("saturation")
-            item.saturation = max(0.0, min(2.0, round(item.saturation + delta, 2)))
-            self.refresh_current_view()
-
-    @staticmethod
-    def set_orientation(item, rotation, mirror):
-        """Change rotation / mirror and move the manual crop and the straighten angle with the picture content,
-        so the crop keeps framing the same part of the scene."""
-        rotation %= 360
-        item.manual_crop, item.straighten = reorient(
-            item.manual_crop, item.straighten, (item.rotation, item.mirror), (rotation, mirror))
-        item.rotation, item.mirror = rotation, mirror
-
-    def rotate_cw(self):
-        item = self.current_item()
-        if item:
-            self.begin_edit()
-            self.set_orientation(item, item.rotation + 90, item.mirror)
-            self.refresh_current_view()
-
-    def rotate_ccw(self):
-        item = self.current_item()
-        if item:
-            self.begin_edit()
-            self.set_orientation(item, item.rotation - 90, item.mirror)
-            self.refresh_current_view()
-
-    def toggle_mirror(self):
-        item = self.current_item()
-        if item:
-            self.begin_edit()
-            # the mirror is stored on the unrotated frame: on a frame turned 90 or 270 degrees it would flip
-            # top to bottom, so half a turn is added and the picture always flips left to right as seen
-            turn = 180 if item.rotation % 180 else 0
-            self.set_orientation(item, item.rotation + turn, not item.mirror)
-            self.refresh_current_view()
-
-    def toggle_auto_crop(self):
-        item = self.current_item()
-        if item:
-            if item.manual_crop is not None:      # never discard a crop the user drew
-                self.statusBar().showMessage(
-                    "This frame has a manual crop: auto-crop is not applied. Press K to change or remove it.", 6000)
-                return
-            self.begin_edit()
-            item.auto_crop = not item.auto_crop
-            self.refresh_current_view()
-
-    def toggle_clipping(self):
-        item = self.current_item()
-        if item:
-            item.show_clipping = not item.show_clipping
-            self.refresh_current_view()
-
-    def toggle_pass(self):
-        item = self.current_item()
-        if item:
-            self.begin_edit()
-            item.is_passed = not item.is_passed
-            self.refresh_current_view()
-
-    def toggle_hold(self):
-        item = self.current_item()
-        if not item:
-            return
-        if self.held_settings is None:
-            self.held_settings = {
-                "cyan": item.cyan,
-                "magenta": item.magenta,
-                "yellow": item.yellow,
-                "density": item.density,
-                "contrast": item.contrast,
-                "saturation": item.saturation,
-                "sharpness": item.sharpness,
-                "tone_profile": item.tone_profile,
-                "auto_print": item.auto_print,
-                "rotation": item.rotation,
-                "mirror": item.mirror,
-                "auto_crop": item.auto_crop
-            }
-            self.btn_hold.setStyleSheet("background-color: #00E5FF; color: black; font-weight: bold;")
-            changed = self.apply_held_settings(range(self.current_idx + 1, len(self.items)))
-            self.statusBar().showMessage(
-                f"HOLD on · settings of frame #{item.index + 1:02d} applied to {changed} following frame(s)"
-                + (" (undo restores them)" if changed else ""), 5000)
-        else:
-            self.held_settings = None
-            self.btn_hold.setStyleSheet("background-color: #E65100; color: white; font-weight: bold;")
-        self.update_info_bar()
-
-    def apply_held_settings(self, indices) -> int:
-        """Copy the held settings to the given frames as one undo step. Returns the number of frames changed."""
-        if not self.held_settings:
-            return 0
-        frames = [self.items[idx] for idx in indices]
-        snapshots = [(f, self.snapshot(f)) for f in frames]
-        for f in frames:
-            f.cyan = self.held_settings["cyan"]
-            f.magenta = self.held_settings["magenta"]
-            f.yellow = self.held_settings["yellow"]
-            f.density = self.held_settings["density"]
-            f.contrast = self.held_settings["contrast"]
-            f.saturation = self.held_settings["saturation"]
-            f.sharpness = self.held_settings["sharpness"]
-            f.tone_profile = self.held_settings["tone_profile"]
-            f.auto_print = self.held_settings["auto_print"]
-            self.set_orientation(f, self.held_settings["rotation"], self.held_settings["mirror"])
-            f.auto_crop = self.held_settings["auto_crop"]
-        changed = [(f, saved) for f, saved in snapshots if self.snapshot(f) != saved]
-        self.last_edit = None
-        self.push_undo_group(changed)
-        self.refresh_current_view()
-        return len(changed)
-
-    def copy_settings(self):
-        item = self.current_item()
-        if item:
-            self.copied_settings = {
-                "cyan": item.cyan,
-                "magenta": item.magenta,
-                "yellow": item.yellow,
-                "density": item.density,
-                "contrast": item.contrast,
-                "saturation": item.saturation,
-                "sharpness": item.sharpness,
-                "tone_profile": item.tone_profile,
-                "auto_print": item.auto_print,
-                "rotation": item.rotation,
-                "mirror": item.mirror,
-                "auto_crop": item.auto_crop,
-                # Scientific engine: exposure, contrast and balance are measured on each frame, so the keys
-                # alone would not give the same picture; the measured print settings travel with them
-                "print_lock": self.print_settings(item),
-                "source": item.index,
-            }
-            QMessageBox.information(self, "Copied", f"Settings for frame #{item.index + 1:02d} copied.")
-
-    def paste_settings(self):
-        item = self.current_item()
-        if item and self.copied_settings:
-            self.begin_edit()
-            item.cyan = self.copied_settings["cyan"]
-            item.magenta = self.copied_settings["magenta"]
-            item.yellow = self.copied_settings["yellow"]
-            item.density = self.copied_settings["density"]
-            item.contrast = self.copied_settings["contrast"]
-            item.saturation = self.copied_settings["saturation"]
-            item.sharpness = self.copied_settings["sharpness"]
-            item.tone_profile = self.copied_settings["tone_profile"]
-            item.auto_print = self.copied_settings["auto_print"]
-            self.set_orientation(item, self.copied_settings["rotation"], self.copied_settings["mirror"])
-            item.auto_crop = self.copied_settings["auto_crop"]
-            lock = self.copied_settings.get("print_lock")
-            if lock is not None and self.engine == "scientific":
-                item.print_lock = copy.deepcopy(lock)
-                item.grey_picks = None          # the copied balance replaces this frame's own grey picks
-                self.statusBar().showMessage(
-                    f"Pasted: printed like frame #{self.copied_settings['source'] + 1:02d} (same exposure, contrast "
-                    "and colour)  ·  ⇧⌘V meters the frame on its own again", 8000)
-            self.refresh_current_view()
-
     # ==========================================================================
     # FRAME AND BATCH NAVIGATION (6 FRAMES)
     # ==========================================================================
@@ -2218,148 +2036,6 @@ class SMnegWindow(QMainWindow):
         else:
             QMessageBox.information(self, "Start of roll", "You are already on the first batch of 6 frames.")
 
-    def export_batch(self):
-        if not any(not item.is_passed for item in self.items):
-            QMessageBox.warning(self, "Nothing to export", "No frames to export.")
-            return
-
-        options = ExportDialog(self.items, self, self.session_info,
-                               self.items[self.current_idx].index if 0 <= self.current_idx < len(self.items) else None)
-        if not options.exec():
-            return
-        self.session_info = options.info()
-        self.persist_project()
-
-        selected = options.selected_indices()
-        valid = [item for item in self.items if item.index in selected and not item.is_passed]
-        metadata = options.metadata()
-        file_format = options.file_format.currentData()
-        extension = "tif" if file_format == "tiff" else "jpg"
-        try:
-            names = options.output_names(valid, extension)
-        except ValueError as error:
-            QMessageBox.warning(self, "Export failed", str(error))
-            return
-        try:
-            dest = create_export_folder(Path(options.destination.text().strip()).expanduser(), metadata)
-        except OSError as error:
-            QMessageBox.warning(self, "Export failed", str(error))
-            return
-
-        dlg = QProgressDialog("Exporting at full resolution...", "Cancel", 0, len(valid), self)
-        dlg.setWindowTitle("Export")
-        dlg.setWindowModality(Qt.WindowModality.WindowModal)
-        dlg.setMinimumDuration(0)
-
-        exported = []
-        failed = []
-        export_settings = {
-            "format": "TIFF 16-bit" if file_format == "tiff" else "JPEG 8-bit",
-            "jpeg_quality": options.quality.value() if file_format == "jpeg" else None,
-            "max_edge": options.max_edge.value(),
-        }
-        sequence_start, _digits = options.sequence_parameters()
-        started = time.monotonic()
-        embed = options.embed.isChecked()
-        quality = options.quality.value()
-
-        def fetch(item):
-            return self.load_scan(item.path, full_resolution=True)
-
-        def write(path, rendered, embedded):
-            return save_image(path, rendered, embedded, quality=quality,
-                              max_edge=export_settings["max_edge"], file_format=file_format)
-
-        def collect(job):
-            future, filename, photo = job
-            try:
-                width, height = future.result()
-            except (OSError, ValueError) as error:
-                failed.append(f"{filename} — {error}")
-            else:
-                exported.append({**photo, "width": width, "height": height})
-
-        # pipeline: load the next frame ‖ render the current one ‖ write the previous one (identical output, faster)
-        loader = ThreadPoolExecutor(max_workers=1, thread_name_prefix="smneg-export-load")
-        writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="smneg-export-save")
-        next_load = loader.submit(fetch, valid[0]) if valid else None
-        previous_job = None
-        try:
-            for i, item in enumerate(valid):
-                remaining = ""
-                if i:
-                    remaining = f"\nTime remaining: ~{format_duration((time.monotonic() - started) / i * (len(valid) - i))}"
-                dlg.setLabelText(f"Frame {i + 1} / {len(valid)} — {names[i]}{remaining}")
-                dlg.setValue(i)
-                if dlg.wasCanceled():
-                    break
-
-                base_full = next_load.result()
-                next_load = loader.submit(fetch, valid[i + 1]) if i + 1 < len(valid) else None
-                if base_full is None:
-                    # never write a preview-resolution image in place of the full-resolution one
-                    failed.append(f"{names[i]} — {Path(item.path).name} could not be decoded at full "
-                                  f"resolution ({self.load_error(item.path)}); not exported")
-                    continue
-
-                rendered = self.render_frame(item, base_full, output_16bit=file_format == "tiff")
-                base_full = None
-                source = Path(item.path)
-                sequence = sequence_start + i
-                filename = names[i]
-                try:
-                    source_modified_at = datetime.fromtimestamp(source.stat().st_mtime).astimezone().isoformat(timespec="seconds")
-                except OSError:
-                    source_modified_at = None
-                photo = {
-                    "file": filename,
-                    "sequence": sequence,
-                    "source": source.name,
-                    "processed_date": item.processed_date,
-                    "source_modified_at": source_modified_at,
-                    "resolution": "full",
-                }
-                embedded = {**asdict(metadata), **export_settings, **photo} if embed else None
-                if previous_job is not None:
-                    collect(previous_job)
-                previous_job = (writer.submit(write, dest / filename, rendered, embedded), filename, photo)
-                rendered = None
-            if previous_job is not None:
-                collect(previous_job)
-        finally:
-            loader.shutdown(wait=False, cancel_futures=True)
-            writer.shutdown(wait=True)
-
-        cancelled = dlg.wasCanceled()
-        dlg.close()
-        if options.sidecar.isChecked():
-            try:
-                (dest / "metadata.json").write_text(
-                    json.dumps({**asdict(metadata), **export_settings, "photos": exported}, ensure_ascii=False, indent=2),
-                    encoding="utf-8",
-                )
-            except OSError as error:
-                failed.append(f"metadata.json — {error}")
-
-        summary = f"{len(exported)} scans exported as {export_settings['format']}.\n{dest}"
-        if cancelled:
-            summary += "\nExport interrupted."
-        if file_format == "tiff" and options.embed.isChecked() and not TIFF_METADATA_AVAILABLE:
-            summary += "\nMetadata not embedded in the TIFF: install the module with  pip install tifffile"
-        summary += f"\nDuration: {format_duration(time.monotonic() - started)}"
-        if failed:
-            summary += "\nNot exported:\n" + "\n".join(failed)
-        box = QMessageBox(self)
-        box.setWindowTitle("Export finished")
-        box.setIcon(QMessageBox.Icon.Warning if failed else QMessageBox.Icon.Information)
-        box.setText(summary)
-        finder = box.addButton("Show in Finder" if sys.platform == "darwin" else "Show in folder", QMessageBox.ButtonRole.ActionRole)
-        box.addButton(QMessageBox.StandardButton.Close)
-        box.setDefaultButton(finder)
-        box.exec()
-        if box.clickedButton() is finder:
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(dest)))
-
     # ==========================================================================
     # KEYBOARD CONTROLLER
     # ==========================================================================
@@ -2369,6 +2045,14 @@ class SMnegWindow(QMainWindow):
         is_cmd = bool(mod & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.MetaModifier))
         is_alt = bool(mod & Qt.KeyboardModifier.AltModifier)
         is_shift = bool(mod & Qt.KeyboardModifier.ShiftModifier)
+
+        if k in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab) and not is_cmd:      # walk the bars' controls
+            self.focusNextPrevChild(k == Qt.Key.Key_Tab)
+            return
+        # Escape from a bar's control reached with Tab: the keys go back to the pictures
+        if k == Qt.Key.Key_Escape and QApplication.focusWidget() not in (None, self):
+            self.setFocus()
+            return
 
         # leave the Enlarged view and go back to the Grid
         if k == Qt.Key.Key_Escape and self.large_preview.canvas.is_picking():
@@ -2389,8 +2073,11 @@ class SMnegWindow(QMainWindow):
         if is_cmd and k == Qt.Key.Key_Z:
             self.redo() if is_shift else self.undo()
             return
+        if is_cmd and k == Qt.Key.Key_G:
+            self.black_to_roll()
+            return
         if is_cmd and k == Qt.Key.Key_E:
-            self.export_batch()
+            self.export_contact_sheet() if is_shift else self.export_batch()
             return
 
         # -------------------------------------------------------------
@@ -2465,7 +2152,7 @@ class SMnegWindow(QMainWindow):
         elif k == Qt.Key.Key_X and not is_cmd:
             self.toggle_clipping()
         elif k == Qt.Key.Key_C and not is_cmd:
-            self.toggle_auto_crop()
+            self.auto_crop_frames() if is_shift else self.toggle_auto_crop()
         elif k == Qt.Key.Key_P and not is_cmd:
             self.toggle_pass()
         elif k in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
@@ -2477,19 +2164,27 @@ class SMnegWindow(QMainWindow):
         elif k == Qt.Key.Key_O and not is_cmd:
             self.open_original()
         elif k == Qt.Key.Key_K and not is_cmd:
-            self.open_manual_crop()
+            self.auto_crop_frames() if is_shift else self.open_manual_crop()
         elif k == Qt.Key.Key_H and not is_cmd:
             self.toggle_hold()
         elif k == Qt.Key.Key_R and not is_cmd:
             self.reset_frame()
+        elif k == Qt.Key.Key_J and not is_cmd:
+            self.auto_rotate_frames()
         elif k == Qt.Key.Key_N and not is_cmd:
             self.clear_grey_picks() if is_shift else self.start_pick("grey")
         elif k == Qt.Key.Key_B and not is_cmd:
             self.clear_base_pick() if is_shift else self.start_pick("base")
+        elif k == Qt.Key.Key_G and not is_cmd:
+            self.clear_black_pick() if is_shift else self.start_pick("black")
+        elif k == Qt.Key.Key_I and not is_cmd:
+            self.clear_area_pick() if is_shift else self.start_pick("area")
         elif k == Qt.Key.Key_L and not is_cmd:
             self.toggle_auto_print()
         elif k == Qt.Key.Key_T and not is_cmd:
             self.cycle_tone_profile()
+        elif k == Qt.Key.Key_U and not is_cmd:
+            self.open_tone_dialog()
 
         else:
             super().keyPressEvent(event)
